@@ -1,6 +1,8 @@
 # NeDO.cpp
 
-**Bake cloth motion from the terminal with C++20 and Dawn.** Simulate a garment, inspect contact and strain, and export an animation for the original NeDO renderers or Blender. Supports both MacOS(Metal) and Linux(Vulkan), if the requirement for CUDA of the original repo is a problem for you, this will help you with that.
+**High performance baking of cloth motion from the terminal with C++20 and Dawn.** Simulate a garment, inspect contact and strain, and export an animation for the original NeDO renderers or Blender. 
+
+Supports both MacOS(Metal) and Linux(Vulkan), if the requirement for CUDA of the original repo is a problem for you, this will help you with that. Currently [3.49× faster](#performance-on-the-p85-walk) than Web Sim, couldn't test the original NeDO.
 
 
 ![Three frames of the simulated swatch swinging down from two fixed corners](swatch.svg)
