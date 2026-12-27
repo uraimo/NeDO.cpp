@@ -133,18 +133,20 @@ Rounding can move a fold relative to a previous bake. Repeatability alone says l
 
 ## Performance on the P85 walk
 
-NeDO.cpp ran this layered walking scene **2.79× as fast** as NeDO Web Sim on an Apple M1 Pro using Metal (macOS 15.8.4). The median simulation took **64.2% less time**, saving 138.7 seconds per bake.
+On an Apple M1 Pro using Metal (macOS 15.8.4), the optimized build ran this layered walk **1.18× as fast as NeDO.cpp 0.7.0** and **3.29× as fast as NeDO Web Sim**. Median bake time fell by 11.8 seconds from 0.7.0. All exported positions matched 0.7.0 byte for byte.
 
 | Implementation | Run 1 | Run 2 | Run 3 | Median | Frame intervals/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| NeDO.cpp optimized · Release, deterministic | 65.66 s | 64.46 s | 65.60 s | **65.60 s** | 4.28 |
 | NeDO.cpp 0.7.0 · Release, deterministic | 79.35 s | 77.36 s | 77.31 s | **77.36 s** | 3.63 |
 | [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0) · Node.js | 216.01 s | 215.96 s | 220.63 s | **216.01 s** | 1.30 |
 
 Throughput is 281 frame intervals divided by the median time. Frame zero is the supplied pose.
 
 - **Workload.** Both solvers used the same private input packet and December 5 FP16 weights. The 282 frames at 30 Hz cover four visible cloth layers, two interlinings and 13,614 simulated vertices. Nine substeps per interval and eight iterations per substep give 2,529 physics steps.
-- **Timing.** We ran three native bakes followed by three offline Web Sim bakes, one at a time. Each timer includes simulation and per-frame GPU readback. Setup, file I/O and analysis are excluded. Web Sim ran under Node.js 26.15.1 with Dawn via `webgpu@0.6.2`. Results can differ in a browser or on another GPU.
-- **Motion.** All three native position streams were byte-identical. The solvers handle moving-surface friction differently. Across the three Web Sim runs, vertex distances from the native bake measured 8.39–8.43 mm RMS, with peaks of 188.0–191.5 mm at the skirt on frame 54.
+- **Timing.** Each row shows three sequential runs. We repeated the 0.7.0 control (77.37 s) just before testing the optimized build. The Web Sim row uses the earlier benchmark on this machine. Each timer includes simulation and per-frame GPU readback. Setup, file I/O and analysis are excluded. Web Sim ran under Node.js 26.15.1 with Dawn via `webgpu@0.6.2`. Results can differ in a browser or on another GPU.
+- **Optimization.** The FP16 encoder and update share a matrix multiply that loads each input tile once. The GPU batches scale calculations and collision checks, and can start the next frame while the CPU reads the previous one. Solver settings and precision are unchanged.
+- **Motion.** The solvers handle moving-surface friction differently. Across the three Web Sim runs, vertex distances from the native bake measured 8.39–8.43 mm RMS, with peaks of 188.0–191.5 mm at the skirt on frame 54.
 
 ### Benchmark your own scene
 

@@ -157,6 +157,23 @@ if(GPU)
   if(NOT identical OR NOT peak EQUAL 0)
     message(FATAL_ERROR "Regression replay mismatch")
   endif()
+  # With one substep per frame, the pin target changes on every submission.
+  # Check the queued frame against its own target and drain the last frame.
+  file(WRITE "${tmp}/pins.json" [=[{
+    "format":"nedo.scene/1", "frames":5, "substeps":1, "iterations":1, "gravity":[0,0,0],
+    "meshes":[{"name":"patch", "type":"cloth", "pins":[0], "triangles":[[0,1,2]],
+      "positions":[[0,0,0],[0,0.1,0],[0,0,0.1]],
+      "targets":[[[0.001,0,0],[0,0.1,0],[0,0,0.1]],
+                 [[0.002,0,0],[0,0.1,0],[0,0,0.1]],
+                 [[0.003,0,0],[0,0.1,0],[0,0,0.1]],
+                 [[0.004,0,0],[0,0.1,0],[0,0,0.1]]]}]
+  }]=])
+  check_command(0 "${tmp}/pins.json" "${tmp}/pins")
+  string(JSON pin_error GET "${result}" pinMaxMM)
+  if(pin_error GREATER 0.0001)
+    message(FATAL_ERROR "Moving pin readback error: ${pin_error} mm")
+  endif()
+  coordinate(pins 0 1 0.003999 0.004001)
   # Slide a triangle obstacle sideways without changing its plane. The cloth
   # must move with it through barycentric contact friction.
   file(WRITE "${tmp}/slide.json" [=[{

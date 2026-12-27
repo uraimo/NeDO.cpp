@@ -1,13 +1,6 @@
 // NeDO Web Sim 0.7.0 / Apache-2.0. See NOTICE.
-// FP16-accelerated 2D register-tiled 2x12 double-buffered Stage 3 (nn_update) when `shader-f16` is supported.
-// @workgroup_size(8, 16) = 128 threads, 32 vertices/workgroup:
-//   - Cuts live registers/thread in half (~136+ -> ~68) to eliminate register spilling & double SIMD occupancy
-//   - Doubles workgroup parallelism across GPU cores (exact divisor of 64-vert body alignment)
-//   - Double-buffers sA & sW across K-blocks to cut GEMM workgroupBarrier() count from 16 -> 9 (-350 barriers/substep)
-// Weights and hidden linear activations use f16 (2x bandwidth + 2x ALU throughput);
-// LayerNorm stats, residual accumulation, GELU, SiLU, group pooling, and direction head output stay strictly FP32.
-// Shared memory: sA[2*96] f16 (1.5 KB) + sW[2*300] f16 (4.8 KB) + sRed[384] f32 (6.1 KB) = 12.5 KB <= 16 KB!
-// Storage buffers: 7 (<= 8 WebGPU baseline limit).
+// FP16 update. Normalization, residuals, nonlinearities, pooling and direction output use FP32.
+// The shared 96x96 matrix multiply is defined in nnGemmF16.wgsl.
 
 enable f16;
 
@@ -45,12 +38,10 @@ const WV_DIR2_B: u32 = 26016u;
 @group(0) @binding(2) var<storage, read> graphRowPtr: array<u32>;
 @group(0) @binding(3) var<storage, read> graphColIdx: array<u32>;
 @group(0) @binding(4) var<storage, read> candPin: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read> weights: array<vec4<f16>>;
+@group(0) @binding(5) var<storage, read> weights: array<vec4<f16>, 28418>; // packWeights: 113672 halves
 @group(0) @binding(6) var<storage, read_write> direction: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read_write> poolBuckets: array<atomic<u32>>;
 
-var<workgroup> sA: array<vec4<f16>, 192>;   // double-buffered 2 x (32 verts x 3 vec4<f16>) (1536 B)
-var<workgroup> sW: array<vec4<f16>, 600>;   // double-buffered 2 x (12 K-rows x 25 vec4<f16>) (4800 B)
 var<workgroup> sRed: array<vec4<f32>, 384>; // FP32 scratch for LN, pool, and single-pass dir2 (6144 B)
 var<workgroup> smSkip: u32;
 
@@ -86,11 +77,6 @@ fn atomic_add_pool(idx: u32, delta: f32) {
   }
 }
 
-struct M2x12H {
-  a0: vec4<f16>, b0: vec4<f16>, c0: vec4<f16>,
-  a1: vec4<f16>, b1: vec4<f16>, c1: vec4<f16>,
-}
-
 fn agg_nbr12(vid: u32, col0: u32, vBase: u32) -> array<vec4<f16>, 3> {
   if (vid >= params.numVerts) {
     return array<vec4<f16>, 3>(vec4<f16>(0.0h), vec4<f16>(0.0h), vec4<f16>(0.0h));
@@ -120,64 +106,6 @@ fn reduce_mean_8_x2(tx: u32, ty: u32, v: vec2<f32>) -> vec2<f32> {
   return sum * (1.0 / 96.0);
 }
 
-fn gemm_96x96(
-  tx: u32, ty: u32, tid: u32, wVecBase: u32, inp: M2x12H,
-  bA: vec4<f16>, bB: vec4<f16>, bC: vec4<f16>,
-) -> M2x12H {
-  var a0 = bA; var b0 = bB; var c0v = bC;
-  var a1 = bA; var b1 = bB; var c1v = bC;
-  let vBase = ty * 2u;
-  let col0 = tx * 3u;
-  let dst0 = (tid / 24u) * 25u + (tid % 24u);
-  let i1 = tid + 128u;
-  let dst1 = (i1 / 24u) * 25u + (i1 % 24u);
-  let i2 = tid + 256u;
-  let dst2 = (i2 / 24u) * 25u + (i2 % 24u);
-
-  for (var kb = 0u; kb < 8u; kb = kb + 1u) {
-    let buf = kb & 1u;
-    let aOff = buf * 96u;
-    let wSlot = buf * 300u;
-    if (tx == kb) {
-      sA[aOff + (vBase + 0u) * 3u + 0u] = inp.a0; sA[aOff + (vBase + 0u) * 3u + 1u] = inp.b0; sA[aOff + (vBase + 0u) * 3u + 2u] = inp.c0;
-      sA[aOff + (vBase + 1u) * 3u + 0u] = inp.a1; sA[aOff + (vBase + 1u) * 3u + 1u] = inp.b1; sA[aOff + (vBase + 1u) * 3u + 2u] = inp.c1;
-    }
-    let wOff = wVecBase + kb * 288u;
-    sW[wSlot + dst0] = weights[wOff + tid];
-    sW[wSlot + dst1] = weights[wOff + i1];
-    if (tid < 32u) { sW[wSlot + dst2] = weights[wOff + i2]; }
-    workgroupBarrier();
-
-    for (var col = 0u; col < 3u; col = col + 1u) {
-      let x0 = sA[aOff + (vBase + 0u) * 3u + col];
-      let x1 = sA[aOff + (vBase + 1u) * 3u + col];
-      let kr = col * 4u;
-      {
-        let wA = sW[wSlot + (kr + 0u) * 25u + col0]; let wB = sW[wSlot + (kr + 0u) * 25u + col0 + 1u]; let wC = sW[wSlot + (kr + 0u) * 25u + col0 + 2u];
-        a0 = fma(vec4<f16>(x0.x), wA, a0); b0 = fma(vec4<f16>(x0.x), wB, b0); c0v = fma(vec4<f16>(x0.x), wC, c0v);
-        a1 = fma(vec4<f16>(x1.x), wA, a1); b1 = fma(vec4<f16>(x1.x), wB, b1); c1v = fma(vec4<f16>(x1.x), wC, c1v);
-      }
-      {
-        let wA = sW[wSlot + (kr + 1u) * 25u + col0]; let wB = sW[wSlot + (kr + 1u) * 25u + col0 + 1u]; let wC = sW[wSlot + (kr + 1u) * 25u + col0 + 2u];
-        a0 = fma(vec4<f16>(x0.y), wA, a0); b0 = fma(vec4<f16>(x0.y), wB, b0); c0v = fma(vec4<f16>(x0.y), wC, c0v);
-        a1 = fma(vec4<f16>(x1.y), wA, a1); b1 = fma(vec4<f16>(x1.y), wB, b1); c1v = fma(vec4<f16>(x1.y), wC, c1v);
-      }
-      {
-        let wA = sW[wSlot + (kr + 2u) * 25u + col0]; let wB = sW[wSlot + (kr + 2u) * 25u + col0 + 1u]; let wC = sW[wSlot + (kr + 2u) * 25u + col0 + 2u];
-        a0 = fma(vec4<f16>(x0.z), wA, a0); b0 = fma(vec4<f16>(x0.z), wB, b0); c0v = fma(vec4<f16>(x0.z), wC, c0v);
-        a1 = fma(vec4<f16>(x1.z), wA, a1); b1 = fma(vec4<f16>(x1.z), wB, b1); c1v = fma(vec4<f16>(x1.z), wC, c1v);
-      }
-      {
-        let wA = sW[wSlot + (kr + 3u) * 25u + col0]; let wB = sW[wSlot + (kr + 3u) * 25u + col0 + 1u]; let wC = sW[wSlot + (kr + 3u) * 25u + col0 + 2u];
-        a0 = fma(vec4<f16>(x0.w), wA, a0); b0 = fma(vec4<f16>(x0.w), wB, b0); c0v = fma(vec4<f16>(x0.w), wC, c0v);
-        a1 = fma(vec4<f16>(x1.w), wA, a1); b1 = fma(vec4<f16>(x1.w), wB, b1); c1v = fma(vec4<f16>(x1.w), wC, c1v);
-      }
-    }
-  }
-  workgroupBarrier();
-  return M2x12H(a0, b0, c0v, a1, b1, c1v);
-}
-
 @compute @workgroup_size(8, 16)
 fn nn_update(
   @builtin(workgroup_id) wgId: vec3<u32>,
@@ -204,7 +132,7 @@ fn nn_update(
 
   // 2. r = h0 + projection(mean) (residual addition strictly in FP32)
   let pOut = gemm_96x96(
-    tx, ty, tid, WV_PROJ_W, nbr,
+    tx, ty, WV_PROJ_W, nbr,
     weights[WV_PROJ_B + c0], weights[WV_PROJ_B + c0 + 1u], weights[WV_PROJ_B + c0 + 2u],
   );
   var rA0 = vec4<f32>(pOut.a0); var rB0 = vec4<f32>(pOut.b0); var rC0 = vec4<f32>(pOut.c0);
@@ -242,7 +170,7 @@ fn nn_update(
   let zeroH = vec4<f16>(0.0h);
   for (var slice = 0u; slice < 4u; slice = slice + 1u) {
     let h = gemm_96x96(
-      tx, ty, tid, WV_MLP0_W + slice * 96u * 24u, n2,
+      tx, ty, WV_MLP0_W + slice * 96u * 24u, n2,
       weights[WV_MLP0_B + slice * 24u + c0],
       weights[WV_MLP0_B + slice * 24u + c0 + 1u],
       weights[WV_MLP0_B + slice * 24u + c0 + 2u],
@@ -251,7 +179,7 @@ fn nn_update(
       vec4<f16>(gelu_exact4(vec4<f32>(h.a0))), vec4<f16>(gelu_exact4(vec4<f32>(h.b0))), vec4<f16>(gelu_exact4(vec4<f32>(h.c0))),
       vec4<f16>(gelu_exact4(vec4<f32>(h.a1))), vec4<f16>(gelu_exact4(vec4<f32>(h.b1))), vec4<f16>(gelu_exact4(vec4<f32>(h.c1))),
     );
-    let m = gemm_96x96(tx, ty, tid, WV_MLP2_W + slice * 96u * 24u, hAct, zeroH, zeroH, zeroH);
+    let m = gemm_96x96(tx, ty, WV_MLP2_W + slice * 96u * 24u, hAct, zeroH, zeroH, zeroH);
     rA0 = rA0 + vec4<f32>(m.a0); rB0 = rB0 + vec4<f32>(m.b0); rC0 = rC0 + vec4<f32>(m.c0);
     rA1 = rA1 + vec4<f32>(m.a1); rB1 = rB1 + vec4<f32>(m.b1); rC1 = rC1 + vec4<f32>(m.c1);
   }
@@ -350,7 +278,7 @@ fn nn_update(
     vec4<f16>(zA1), vec4<f16>(zB1), vec4<f16>(zC1),
   );
   let d0Raw = gemm_96x96(
-    tx, ty, tid, WV_DIR0_W, zMat,
+    tx, ty, WV_DIR0_W, zMat,
     weights[WV_DIR0_B + c0], weights[WV_DIR0_B + c0 + 1u], weights[WV_DIR0_B + c0 + 2u],
   );
 

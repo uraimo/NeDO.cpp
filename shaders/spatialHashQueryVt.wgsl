@@ -203,11 +203,10 @@ fn run_query_vt(v: u32) {
         let end = hashOffsets[oBase + key + 1u];
         for (var row = start; row < end; row = row + 1u) {
           let w0 = hashOrder[row * 2u];
-          if (w0.x > hi0Exp.x || w0.y > hi0Exp.y || w0.z > hi0Exp.z) { continue; }
           let w1 = hashOrder[row * 2u + 1u];
-          if (w1.x < lo0Exp.x || w1.y < lo0Exp.y || w1.z < lo0Exp.z) { continue; }
+          if (any(w0.xyz > hi0Exp) | any(w1.xyz < lo0Exp)) { continue; }
           let fLo = vec3<i32>(floor(w0.xyz * invFine));
-          if (gx != max(qLo.x, fLo.x) || gy != max(qLo.y, fLo.y) || gz != max(qLo.z, fLo.z)) { continue; }
+          if (any(vec3<i32>(gx, gy, gz) != max(qLo, fLo))) { continue; }
           test_vt_face(v, p, bitcast<u32>(w0.w), rSq, allowSelf, vBody, vInactive, vFilter, bitcast<u32>(w1.w), filtLo, filtHi);
         }
       }
@@ -236,11 +235,10 @@ fn run_query_vt(v: u32) {
           let end = hashOffsets[oBase + key + 1u];
           for (var row = start; row < end; row = row + 1u) {
             let w0 = hashOrder[row * 2u];
-            if (w0.x > hi0Exp.x || w0.y > hi0Exp.y || w0.z > hi0Exp.z) { continue; }
             let w1 = hashOrder[row * 2u + 1u];
-            if (w1.x < lo0Exp.x || w1.y < lo0Exp.y || w1.z < lo0Exp.z) { continue; }
+            if (any(w0.xyz > hi0Exp) | any(w1.xyz < lo0Exp)) { continue; }
             let fLo = vec3<i32>(floor(w0.xyz * invCoarse));
-            if (gx != max(qLoC.x, fLo.x) || gy != max(qLoC.y, fLo.y) || gz != max(qLoC.z, fLo.z)) { continue; }
+            if (any(vec3<i32>(gx, gy, gz) != max(qLoC, fLo))) { continue; }
             test_vt_face(v, p, bitcast<u32>(w0.w), rSq, allowSelf, vBody, vInactive, vFilter, bitcast<u32>(w1.w), filtLo, filtHi);
           }
         }
@@ -254,9 +252,8 @@ fn run_query_vt(v: u32) {
   let ovEnd = hashOffsets[oBase + ovBucket + 1u];
   for (var row = ovStart; row < ovEnd; row = row + 1u) {
     let w0 = hashOrder[row * 2u];
-    if (w0.x > hi0Exp.x || w0.y > hi0Exp.y || w0.z > hi0Exp.z) { continue; }
     let w1 = hashOrder[row * 2u + 1u];
-    if (w1.x < lo0Exp.x || w1.y < lo0Exp.y || w1.z < lo0Exp.z) { continue; }
+    if (any(w0.xyz > hi0Exp) | any(w1.xyz < lo0Exp)) { continue; }
     test_vt_face(v, p, bitcast<u32>(w0.w), rSq, allowSelf, vBody, vInactive, vFilter, bitcast<u32>(w1.w), filtLo, filtHi);
   }
 }

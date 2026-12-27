@@ -96,7 +96,10 @@ struct Compute {
   std::map<string, Buffer> buffers;
   std::map<string, ComputePipeline> pipelines;
   std::map<string, BindGroup> groups;
-  Buffer staging;
+  struct Frame {
+    Buffer staging;
+    Floats pins;
+  } frames[2];
   ComputePassEncoder pass;
   U n, g, f, h, e, grid, steps = 0;
   float invDt;
@@ -233,7 +236,8 @@ struct Compute {
     BufferDescriptor stage;
     stage.size = n * 16 + 32 * s.steps;
     stage.usage = BufferUsage::CopyDst | BufferUsage::MapRead;
-    staging = device.CreateBuffer(&stage);
+    for (auto &frame : frames)
+      frame.staging = device.CreateBuffer(&stage);
     double radius = s.queryRadius(), limit = .5 * s.datGamma * radius;
     auto dt = bits(1. / invDt), friction = bits(s.frictionEps / invDt), body = bits(s.bodyRadius),
          cloth = bits(s.clothRadius), query = bits(radius), gamma = bits(s.datGamma);
@@ -313,6 +317,8 @@ struct Compute {
   void compile(const Kernel &k) {
     ShaderSourceWGSL code;
     string source = shaders.at(k.module);
+    if (k.module == "nnEncodeF16" || k.module == "nnUpdateF16")
+      source += shaders.at("nnGemmF16");
     if (k.resources.back() == "forceAccum")
       source += shaders.at(s.deterministic ? "fixedForceAdd" : "floatForceAdd");
     code.code = source.c_str();
@@ -611,18 +617,26 @@ struct Compute {
     run("finalize_step", grid);
     run("export_pack_pos_and_zero_norm", grid);
     pass.End();
+    auto &slot = frames[frame % 2];
+    auto &staging = slot.staging;
     auto base = n * 16 + sub * 32;
     encoder.CopyBufferToBuffer(buffers.at("counters"), 0, staging, base, 16);
     encoder.CopyBufferToBuffer(buffers.at("diagU32"), 4, staging, base + 16, 8);
     encoder.CopyBufferToBuffer(buffers.at("refreshFlag"), 8, staging, base + 24, 4);
-    if (sub + 1 == s.steps)
+    if (sub + 1 == s.steps) {
+      // The next frame will update the live pin targets before readback.
+      slot.pins = pins;
       encoder.CopyBufferToBuffer(buffers.at("posMass"), 0, staging, 0, n * 16);
+    }
     auto commands = encoder.Finish();
     queue.Submit(1, &commands);
     steps++;
     checkGPU();
   }
-  void read(float *target, Result &result, bool last) {
+  void read(float *target, Result &result, U frame) {
+    auto &staging = frames[frame % 2].staging;
+    const auto &framePins = frames[frame % 2].pins;
+    bool last = frame + 1 == s.frames;
     bool done = false;
     staging.MapAsync(MapMode::Read, 0, staging.GetSize(), CallbackMode::AllowProcessEvents,
                      [&](MapAsyncStatus status, StringView m) {
@@ -651,7 +665,7 @@ struct Compute {
       }
       for (U i : l.pins) {
         auto p = target + 3 * i;
-        auto q = &pins[4 * (l.offset + i)];
+        auto q = &framePins[4 * (l.offset + i)];
         result.pinMM =
             std::max(result.pinMM, 1000. * std::hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]));
       }
@@ -693,10 +707,18 @@ Result simulate(Scene &s, bool newer) {
       p = std::copy_n(l.pose.data.begin(), 3 * l.pose.count, p);
   auto go = Clock::now();
   r.setup = std::chrono::duration<double>(go - start).count();
+  auto read = [&](U frame) {
+    compute.read(r.xyz.data() + size_t(frame) * s.stride, r, frame);
+  };
   for (U i = 1; i < s.frames; i++) {
     for (U j = 0; j < s.steps; j++)
       compute.advance(i, j);
-    compute.read(r.xyz.data() + size_t(i) * s.stride, r, i + 1 == s.frames);
+    // Measure the first frame synchronously. Then keep a frame queued
+    // while mapping and checking the preceding frame, including its pins.
+    if (i > 2)
+      read(i - 1);
+    if (i == 1 || i + 1 == s.frames)
+      read(i);
     if (i == 1)
       r.first = std::chrono::duration<double>(Clock::now() - go).count();
     if (i == 1 || i % 20 == 0)

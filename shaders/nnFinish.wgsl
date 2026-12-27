@@ -25,7 +25,7 @@ const W_SCALE2_B: u32 = 113668u;
 @group(0) @binding(0) var<uniform> params: NnStageParams;
 @group(0) @binding(1) var<storage, read_write> poolBuckets: array<u32>;
 @group(0) @binding(2) var<storage, read_write> groupStats: array<u32>;
-@group(0) @binding(3) var<storage, read> weights: array<f32>;
+@group(0) @binding(3) var<storage, read> weights: array<f32, 113672>;
 @group(0) @binding(4) var<storage, read_write> groupState: array<vec4<f32>>;
 
 @group(0) @binding(5) var<storage, read> ranges: array<vec4<u32>>;
@@ -67,7 +67,20 @@ fn nn_scale_head(
         sum += bitcast<f32>(poolBuckets[v * 96u + c]);
       }
     } else {
-      for (var i = span.x / 32u; i < (span.x + span.y) / 32u; i++) {
+      // Batch loads but retain the serial summation order.
+      var i = span.x / 32u;
+      let end = (span.x + span.y) / 32u;
+      for (; i + 7u < end; i += 8u) {
+        sum += bitcast<f32>(poolBuckets[(i + 0u) * 96u + c]);
+        sum += bitcast<f32>(poolBuckets[(i + 1u) * 96u + c]);
+        sum += bitcast<f32>(poolBuckets[(i + 2u) * 96u + c]);
+        sum += bitcast<f32>(poolBuckets[(i + 3u) * 96u + c]);
+        sum += bitcast<f32>(poolBuckets[(i + 4u) * 96u + c]);
+        sum += bitcast<f32>(poolBuckets[(i + 5u) * 96u + c]);
+        sum += bitcast<f32>(poolBuckets[(i + 6u) * 96u + c]);
+        sum += bitcast<f32>(poolBuckets[(i + 7u) * 96u + c]);
+      }
+      for (; i < end; i++) {
         sum += bitcast<f32>(poolBuckets[i * 96u + c]);
       }
     }
@@ -85,8 +98,15 @@ fn nn_scale_head(
 
   // scale_head.0: Linear(96 -> 96, SiLU)
   var s0 = weights[W_SCALE0_B + c];
-  for (var k = 0u; k < 96u; k = k + 1u) {
+  for (var k = 0u; k < 96u; k += 8u) {
     s0 = fma(smem[k], weights[W_SCALE0_W + k * 96u + c], s0);
+    s0 = fma(smem[k + 1u], weights[W_SCALE0_W + (k + 1u) * 96u + c], s0);
+    s0 = fma(smem[k + 2u], weights[W_SCALE0_W + (k + 2u) * 96u + c], s0);
+    s0 = fma(smem[k + 3u], weights[W_SCALE0_W + (k + 3u) * 96u + c], s0);
+    s0 = fma(smem[k + 4u], weights[W_SCALE0_W + (k + 4u) * 96u + c], s0);
+    s0 = fma(smem[k + 5u], weights[W_SCALE0_W + (k + 5u) * 96u + c], s0);
+    s0 = fma(smem[k + 6u], weights[W_SCALE0_W + (k + 6u) * 96u + c], s0);
+    s0 = fma(smem[k + 7u], weights[W_SCALE0_W + (k + 7u) * 96u + c], s0);
   }
   let h = silu(s0);
   workgroupBarrier();
@@ -96,8 +116,15 @@ fn nn_scale_head(
   // scale_head.2: Linear(96 -> 3) -> controller = 2 * tanh(z / 2) - 1
   if (c < 3u) {
     var z = weights[W_SCALE2_B + c];
-    for (var k = 0u; k < 96u; k = k + 1u) {
+    for (var k = 0u; k < 96u; k += 8u) {
       z = fma(smem[k], weights[W_SCALE2_W + k * 3u + c], z);
+      z = fma(smem[k + 1u], weights[W_SCALE2_W + (k + 1u) * 3u + c], z);
+      z = fma(smem[k + 2u], weights[W_SCALE2_W + (k + 2u) * 3u + c], z);
+      z = fma(smem[k + 3u], weights[W_SCALE2_W + (k + 3u) * 3u + c], z);
+      z = fma(smem[k + 4u], weights[W_SCALE2_W + (k + 4u) * 3u + c], z);
+      z = fma(smem[k + 5u], weights[W_SCALE2_W + (k + 5u) * 3u + c], z);
+      z = fma(smem[k + 6u], weights[W_SCALE2_W + (k + 6u) * 3u + c], z);
+      z = fma(smem[k + 7u], weights[W_SCALE2_W + (k + 7u) * 3u + c], z);
     }
     let zFinite = (z == z) && (abs(z) < 1e30);
     let ctrl = select(0.0, 2.0 * tanh(clamp(z * 0.5, -20.0, 20.0)) - 1.0, zFinite);
