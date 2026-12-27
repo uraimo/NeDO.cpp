@@ -1,0 +1,37 @@
+# CMake builds, local installs and test output
+/build*/
+/cmake-build-*/
+/out/
+/stage/
+/CMakeCache.txt
+/CMakeFiles/
+/CTestTestfile.cmake
+/DartConfiguration.tcl
+/Testing/
+/cmake_install.cmake
+/install_manifest.txt
+/compile_commands.json
+/CMakeUserPresets.json
+/Makefile
+/resources.cpp
+/nedo
+
+# Generated scene, simulation and benchmark files
+/swatch/
+/trial/
+/summary.json
+web-dat.f32
+web-dat.json
+last.obj
+comparison.json
+
+# Local scratch files and editor state
+.tmp/
+tmp/
+.cache/
+*.tmp
+*.log
+*.swp
+*~
+.DS_Store
+*.dSYM/

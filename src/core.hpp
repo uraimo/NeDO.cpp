@@ -1,0 +1,112 @@
+#pragma once
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <numeric>
+#include <span>
+#include <string>
+#include <vector>
+#include <stdexcept>
+using namespace std::string_literals;
+using std::string;
+using std::vector;
+using U = uint32_t;
+using Words = vector<U>;
+using Floats = vector<float>;
+namespace fs = std::filesystem;
+inline void check(bool valid, const char *message) {
+  if (!valid)
+    throw std::runtime_error(message);
+}
+inline U bits(float f) { return std::bit_cast<U>(f); }
+inline float fp(U u) { return std::bit_cast<float>(u); }
+inline U ceilDiv(U n, U d) { return (n + d - 1) / d; }
+struct Mesh {
+  Floats positions, previous;
+  Words triangles, nodes, ordered;
+  Floats vertices;
+  bool update(bool refit = false);
+};
+struct Track {
+  U count = 0;
+  Floats data;
+  void sample(U frame, double fraction, Floats &dest) const;
+};
+struct Collider {
+  Track pose;
+  Mesh mesh;
+  float friction = .24f, queryDistance = .05f;
+};
+using Vec3 = std::array<float, 3>;
+using Quat = std::array<float, 4>;
+struct Primitive {
+  U type = 0;
+  float radius = 0, friction = 0;
+  vector<Vec3> p0, p1;
+  vector<Quat> rotation;
+  double pack(U frame, U sub, U steps, Words &out) const;
+};
+struct Cloth {
+  string name;
+  U offset = 0, hostLayer = 0;
+  Track pose;
+  Floats rest, current, velocities;
+  Words triangles, pins, host;
+  std::array<double, 8> material{};
+  bool curved = false, lining = false;
+  bool animated = false, selfContact = true;
+  U regularization = 1;
+  float membrane = 800;
+  Floats stiffness;
+};
+struct Spring {
+  U layer, index;
+  float stiffness, damping, limit;
+};
+struct Stitch {
+  U vertex, left, right;
+  float ratio, stiffness;
+};
+struct Attachment {
+  U layer, vertex, surface, face;
+  Vec3 bary, localOffset;
+  float stiffness, damping, maxForce;
+};
+struct Scene {
+  U frames = 0, steps = 0, iterations = 0, verts = 0, faces = 0, edges = 0, hinges = 0, stride = 0;
+  float bodyRadius = .0047f, clothRadius = .0026f;
+  float fps = 30;
+  string scaleScope = "layer", initialization = "adaptive";
+  U groups = 0;
+  bool deterministic = true, general = false, cachedBounds = false, animated = false;
+  vector<Cloth> cloth;
+  vector<Collider> colliders;
+  vector<Primitive> primitives;
+  vector<Attachment> attachments;
+  vector<Spring> springs;
+  vector<Stitch> stitches;
+  vector<std::array<float, 3>> gravity;
+  std::map<string, Words> buffers;
+  void topology();
+  void weights(const unsigned char *);
+};
+extern const unsigned char model05[], model08[];
+extern const char digest05[], digest08[];
+extern const std::map<string, const char *> shaders;
+struct InlayGap {
+  double p95MM, maxMM;
+};
+struct Result {
+  Floats xyz;
+  vector<InlayGap> linings;
+  double setup = 0, seconds = 0, first = 0, pinMM = 0;
+  string adapter;
+};
+Result simulate(Scene &);
+string probe();
