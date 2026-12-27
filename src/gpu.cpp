@@ -8,6 +8,7 @@ void checkGPU();
 namespace {
 using namespace wgpu;
 Instance instance;
+bool timedWait = false;
 Device device;
 Queue queue;
 std::mutex errorMutex;
@@ -32,7 +33,14 @@ void checkGPU() {
     throw std::runtime_error("Dawn: " + error);
 }
 string probe(bool &fp32) {
-  instance = CreateInstance();
+  InstanceFeatureName waitFeature = InstanceFeatureName::TimedWaitAny;
+  timedWait = HasInstanceFeature(waitFeature);
+  InstanceDescriptor optionsForInstance;
+  if (timedWait) {
+    optionsForInstance.requiredFeatureCount = 1;
+    optionsForInstance.requiredFeatures = &waitFeature;
+  }
+  instance = CreateInstance(&optionsForInstance);
   check(bool(instance), "No Dawn instance");
   RequestAdapterOptions options;
 #ifdef __APPLE__
@@ -639,12 +647,17 @@ struct Compute {
     const auto &framePins = frames[frame % 2].pins;
     bool last = frame + 1 == s.frames;
     bool done = false;
-    staging.MapAsync(MapMode::Read, 0, staging.GetSize(), CallbackMode::AllowProcessEvents,
-                     [&](MapAsyncStatus status, StringView m) {
-                       if (status != MapAsyncStatus::Success)
-                         recordError(m);
-                       done = true;
-                     });
+    auto mapped = staging.MapAsync(
+        MapMode::Read, 0, staging.GetSize(), CallbackMode::AllowProcessEvents,
+        [&](MapAsyncStatus status, StringView m) {
+          if (status != MapAsyncStatus::Success)
+            recordError(m);
+          done = true;
+        });
+    // Block on this buffer alone. A later frame may already be queued.
+    // Older backends can still deliver the callback via ProcessEvents.
+    if (timedWait)
+      check(instance.WaitAny(mapped, UINT64_MAX) == WaitStatus::Success, "GPU readback wait failed");
     waitFor(done);
     auto data = static_cast<const U *>(staging.GetConstMappedRange());
     check(data, "Readback failed");
