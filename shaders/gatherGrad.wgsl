@@ -51,11 +51,31 @@ fn gather_corner_grad_pair(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (sA == eA && sB == eB) { return; }
 
   var sum = vec3<f32>(0.0);
-  for (var k = sA; k < eA; k = k + 1u) {
-    sum = sum + cornerGradA[colIdxA[k]].xyz;
+  // Expose independent corner loads while adding stretch, then bend,
+  // in the original adjacency order. Handle arbitrary valence in the tails.
+  var kA = sA;
+  for (; kA + 3u < eA; kA += 4u) {
+    sum += cornerGradA[colIdxA[kA]].xyz;
+    sum += cornerGradA[colIdxA[kA + 1u]].xyz;
+    sum += cornerGradA[colIdxA[kA + 2u]].xyz;
+    sum += cornerGradA[colIdxA[kA + 3u]].xyz;
   }
-  for (var k = sB; k < eB; k = k + 1u) {
-    sum = sum + cornerGradB[colIdxB[k]].xyz;
+  for (; kA < eA; kA++) {
+    sum += cornerGradA[colIdxA[kA]].xyz;
+  }
+  var kB = sB;
+  for (; kB + 7u < eB; kB += 8u) {
+    sum += cornerGradB[colIdxB[kB]].xyz;
+    sum += cornerGradB[colIdxB[kB + 1u]].xyz;
+    sum += cornerGradB[colIdxB[kB + 2u]].xyz;
+    sum += cornerGradB[colIdxB[kB + 3u]].xyz;
+    sum += cornerGradB[colIdxB[kB + 4u]].xyz;
+    sum += cornerGradB[colIdxB[kB + 5u]].xyz;
+    sum += cornerGradB[colIdxB[kB + 6u]].xyz;
+    sum += cornerGradB[colIdxB[kB + 7u]].xyz;
+  }
+  for (; kB < eB; kB++) {
+    sum += cornerGradB[colIdxB[kB]].xyz;
   }
   outGrad[v] = vec4<f32>(outGrad[v].xyz + sum, 0.0);
 }

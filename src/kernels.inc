@@ -36,6 +36,7 @@
 {"eval_constraints", "energyConstraints", "", {"uConstraints", "candPin", "posMass", "springsBuf", "stitchesBuf", "forceAccum"}},
 {"cloth_vt_gradient", "energyContactVt", "", {"uContactEval", "candPin", "posMass", "vertProps", "surfFaces", "vtPairs", "counters", "forceAccum"}},
 {"cloth_ee_gradient", "energyContactEe", "", {"uContactEval", "candPin", "posMass", "vertProps", "surfEdges", "eePairs", "counters", "forceAccum"}},
+{"nn_reduce_peak", "nnReduce", "URRWWWRWW", {"uNnReduce", "gradBuf", "candPin", "rawGrad", "groupStats", "groupState", "groupRanges", "fixedForces", "diagU32"}},
 {"nn_reduce_per_group", "nnReduce", "URRWWWRWW", {"uNnReduce", "gradBuf", "candPin", "rawGrad", "groupStats", "groupState", "groupRanges", "fixedForces", "diagU32"}},
 {"nn_encode", "nnEncodeF16", "", {"uNnStage", "rawGrad", "histGrad", "histUpd", "candPin", "groupState", "nedo-weights-f16", "h0AndV"}},
 {"nn_update", "nnUpdateF16", "", {"uNnStage", "h0AndV", "graphRowPtr", "graphColIdx", "candPin", "nedo-weights-f16", "direction", "poolBuckets"}},

@@ -252,6 +252,32 @@ if(GPU)
   check_repeatable("${example}/sleeve.json" sleeve 05)
   coordinate(sleeve-a 5 1 0.026 0.034)
   coordinate(sleeve-a 7 1 0.026 0.034)
+  # Two components share a peak-reduction workgroup. The second component
+  # must have the same counts, gradient scale and motion as it has on its own.
+  set(isolated [=[{
+    "format":"nedo.scene/1", "frames":4, "substeps":3, "iterations":4,
+    "scaleScope":"component",
+    "meshes":[{"name":"cloth","type":"cloth","pins":[0],
+      "positions":[[0,0,0],[0.1,0,0],[0,0,0.1]],"triangles":[[0,1,2]]}]
+  }]=])
+  string(JSON together SET "${isolated}" meshes 0 positions
+    "[[2,0,0],[2.2,0,0],[2,0,0.2],[0,0,0],[0.1,0,0],[0,0,0.1]]")
+  string(JSON together SET "${together}" meshes 0 triangles "[[0,1,2],[3,4,5]]")
+  string(JSON together SET "${together}" meshes 0 pins "[0,1,3]")
+  foreach(scene IN ITEMS isolated together)
+    file(WRITE "${tmp}/${scene}.json" "${${scene}}")
+    check_command(0 "${tmp}/${scene}.json" "${tmp}/${scene}")
+  endforeach()
+  # Each triangle contributes 3 vertices x 3 coordinates x 4 bytes per frame.
+  foreach(frame RANGE 1 3)
+    math(EXPR solo_offset "${frame} * 36")
+    math(EXPR pair_offset "${frame} * 72 + 36")
+    file(READ "${tmp}/isolated/web-dat.f32" solo OFFSET ${solo_offset} LIMIT 36 HEX)
+    file(READ "${tmp}/together/web-dat.f32" pair OFFSET ${pair_offset} LIMIT 36 HEX)
+    if(NOT solo OR NOT solo STREQUAL pair)
+      message(FATAL_ERROR "Component motion changed on frame ${frame}")
+    endif()
+  endforeach()
   # Force sampling, triangle-level contact, and bilateral filtering.
   check_command(0 "${example}/gust.json" "${tmp}/gust")
   expect_field(gust externalForces 1)

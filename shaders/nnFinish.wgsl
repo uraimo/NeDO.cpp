@@ -47,14 +47,15 @@ fn nn_scale_head(
   if (g >= params.numGroups) { return; }
   let c = lid.x;
 
-  if (c == 0u) {
+  // The same lane reads and clears the count. The next peak pass adds
+  // to these counters, so clear them even when the group has no vertices.
+  if (c == 3u) {
     smVertCount = groupStats[g * 4u + 3u];
   }
-  let vertCountU = workgroupUniformLoad(&smVertCount);
-  // Clear groupStats[g * 4 .. g * 4 + 3] in-place after reading vertCount
   if (c < 4u) {
     groupStats[g * 4u + c] = 0u;
   }
+  let vertCountU = workgroupUniformLoad(&smVertCount);
   if (vertCountU == 0u) { return; }
 
   var sum = 0.0;

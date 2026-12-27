@@ -491,6 +491,7 @@ struct Compute {
     indirect("cloth_ee_gradient", 144);
     if (surface)
       run("analytic_surface_grad", ceilDiv(f, 64));
+    run("nn_reduce_peak", ceilDiv(n, 128));
     run("nn_reduce_per_group", s.groups);
     run("nn_encode", n / 32);
     run("nn_update", n / 32);
