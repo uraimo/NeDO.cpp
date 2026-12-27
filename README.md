@@ -13,7 +13,7 @@ This independent port uses GPU kernels adapted from [NeDO Web Sim 0.7.0](https:/
 
 ## Running a job
 
-Version **0.7.0** exposes the existing solver settings in JSON. Omitting them keeps 0.6.0 defaults, including friction against a moving surface. Use the same input, executable, adapter, precision and checkpoint when testing repeatability.
+Version **0.7.1** speeds up GPU computation and frame readback. Existing scene files and commands work unchanged. Solver settings are optional in JSON and retain the 0.7.0 defaults. Use the same input, executable, adapter, precision and checkpoint when testing repeatability.
 
 | Goal | Command or input |
 | --- | --- |
@@ -133,7 +133,21 @@ Rounding can move a fold relative to a previous bake. Repeatability alone says l
 
 ## Performance on the P85 walk
 
-On an Apple M1 Pro using Metal (macOS 15.8.4), commit `40e126b` ran the P85 walk **1.19× as fast as NeDO.cpp 0.7.0** and **3.32× as fast as NeDO Web Sim**. Median simulation time fell by 4.58 seconds (6.6%) from the previous optimized build. All three position streams matched 0.7.0 byte for byte.
+| Implementation | Total time for 282 frames |
+| --- | ---: |
+| **NeDO.cpp 0.7.1** · deterministic Release | **62.31 s** |
+| [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0) · Node.js | 217.55 s |
+
+NeDO.cpp finished the walk **3.49× as fast** as Web Sim, saving 155.24 seconds. Each time covers one complete command from launch to exit, including input loading, GPU setup, simulation, readback and output writes.
+
+Both runs used the same private P85 packet and December 5 FP16 weights on an Apple M1 Pro with Metal (macOS 15.8.4). The walk has 13,614 simulated vertices across four visible layers and two interlinings. Each of the 281 frame intervals uses nine substeps of eight solver iterations. Web Sim ran offline with Node.js 26.15.1 and Dawn via `webgpu@0.6.2`.
+
+The native build (`8f53006`, the code shipped in 0.7.1) reproduced the 0.7.0 reference positions byte for byte. Web Sim handles friction against moving surfaces differently, so its motion can diverge.
+
+<details>
+<summary>Earlier simulation-only benchmarks</summary>
+
+These earlier runs included GPU readback and excluded setup and file I/O. Frame zero is the supplied pose. Throughput is 281 intervals divided by the median time.
 
 | Implementation | Run 1 | Run 2 | Run 3 | Median | Frame intervals/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -142,13 +156,11 @@ On an Apple M1 Pro using Metal (macOS 15.8.4), commit `40e126b` ran the P85 walk
 | NeDO.cpp 0.7.0 · Release, deterministic | 79.35 s | 77.36 s | 77.31 s | **77.36 s** | 3.63 |
 | [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0) · Node.js | 216.01 s | 215.96 s | 220.63 s | **216.01 s** | 1.30 |
 
-Throughput is 281 frame intervals divided by the median time. Frame zero is the supplied pose.
+We alternated `42e253b` and `40e126b` in three pairs. The 0.7.0 and Web Sim rows come from earlier runs on the same machine. All native runs used deterministic Release builds.
 
-- **Workload.** Both solvers used the same private input packet and December 5 FP16 weights. The 282 frames at 30 Hz cover four visible cloth layers, two interlinings and 13,614 simulated vertices. Nine substeps per interval and eight iterations per substep give 2,529 physics steps.
-- **Timing.** All native runs used deterministic Release builds. We alternated `42e253b` and `40e126b` in three pairs, one simulation at a time. The previous build measured 65.60 s in an earlier session, so use the paired runs to assess this change. The 0.7.0 and Web Sim rows are earlier runs on the same machine. Timers include GPU readback and exclude setup, file I/O and analysis. Web Sim ran under Node.js 26.15.1 with Dawn via `webgpu@0.6.2`. Results can differ in a browser or on another GPU.
-- **Kernels.** The current build distributes peak gradient and vertex counts across the GPU, then computes each group's RMS in the original floating-point order. It reads cloth gradients in batches and adds them in mesh order. Both optimized builds reuse FP16 input tiles and overlap frame readback with simulation. Weights, precision and solver settings are unchanged.
-- **CPU use.** Where Dawn supports `TimedWaitAny`, NeDO.cpp now blocks while the GPU finishes a readback. Other devices use event polling. In a separate full P85 comparison, process CPU time fell from 61.65 to 33.72 seconds (45.3%). Simulation time was 62.48 and 61.65 seconds respectively. Both runs matched the reference positions exactly.
 - **Motion.** The solvers handle moving-surface friction differently. Across the three Web Sim runs, vertex distances from the native bake measured 8.39–8.43 mm RMS, with peaks of 188.0–191.5 mm at the skirt on frame 54.
+
+</details>
 
 ### Benchmark your own scene
 

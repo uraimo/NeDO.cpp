@@ -22,6 +22,10 @@ Version 0.6 adapts the FP32 neural and analytic surface contact kernels
 from NeDO Web Sim 0.7.0. Changes include ordered pooling, per-face
 correction gathering, collision filters and native force tracks.
 
+Version 0.7.1 changes FP16 matrix multiplication, gradient normalization,
+cloth gradient gathering and collision bounds checks in the adapted WGSL
+kernels. The native solver also overlaps readback with simulation.
+
 Build dependencies
 Dawn and Tint: https://dawn.googlesource.com/dawn/ (BSD-3-Clause).
 nlohmann/json: https://github.com/nlohmann/json (MIT).
