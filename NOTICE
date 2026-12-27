@@ -4,7 +4,7 @@ Source: https://github.com/scottstts/NeDO-Web-Sim
 Changes include native scene construction, collision mesh processing, model
 packing, compute dispatch, frame readback, file formats and terminal commands.
 The WGSL sources have been extracted from the Web Sim distribution. The
-included weights are the two dated deformable models in FP16 NEDW format.
+included weights are the two dated deformable models in FP16 and FP32 NEDW formats.
 The other models identified in the upstream notice are not included.
 Version 0.2 adapts Web Sim's analytic contacts, animated body and surface
 attachment kernels. Changes include grouped neural reductions, repeated
@@ -17,6 +17,10 @@ Version 0.5 adapts the NeDO solver, body contact, collision topology and
 rollout conventions from https://github.com/zhojyu/nedo (Apache-2.0).
 The native GPU implementation changes contact planes, relative friction,
 prediction, the scale history limit and two-ring exclusions.
+
+Version 0.6 adapts the FP32 neural and analytic surface contact kernels
+from NeDO Web Sim 0.7.0. Changes include ordered pooling, per-face
+correction gathering, collision filters and native force tracks.
 
 Build dependencies
 Dawn and Tint: https://dawn.googlesource.com/dawn/ (BSD-3-Clause).

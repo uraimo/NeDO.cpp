@@ -91,24 +91,24 @@ struct Layer {
   double surfaceDepth = 0;
   Json surfacePeak = nullptr;
 
-  // A curved obstacle can cut straight through an edge with both endpoints
-  // outside. Only refine faces that actually crossed a closed obstacle.
-  double sample(U frame, U id, const Surface &obstacle, const Words &crossed) {
+  // An obstacle can cut through a triangle with all three corners clear.
+  template <class Gap>
+  double sample(U frame, U id, bool analytic, const Words &candidates, Gap distance) {
     constexpr int n = 30;
     double deepest = 0;
-    for (U face : crossed) {
+    for (U face : candidates) {
       auto t = surface.face(face);
       for (int i = 0; i <= n; ++i)
         for (int j = 0; j <= n - i; ++j) {
           double u = double(i) / n, v = double(j) / n;
           Point p = t.v[0] + (t.v[1] - t.v[0]) * u + (t.v[2] - t.v[0]) * v;
-          double depth = -1000 * obstacle.gap(p, true);
+          double depth = -1000 * distance(p);
           deepest = std::max(deepest, depth);
           if (depth > surfaceDepth) {
             surfaceDepth = depth;
             surfacePeak = {{"frame", frame},
                            {"face", face},
-                           {"triangleCollider", id},
+                           {analytic ? "analyticCollider" : "triangleCollider", id},
                            {"barycentric", {double(n - i - j) / n, u, v}},
                            {"depthMM", depth}};
           }
@@ -165,6 +165,28 @@ struct Layer {
         record(gap(s.primitives[k], f, p), k, true);
     }
     Json row = {{"vertexContact", current.report()}};
+    double surfaceMM = 0;
+    for (U k = 0; k < s.primitives.size(); ++k) {
+      const auto &shape = s.primitives[k];
+      if (!shape.type)
+        continue; // A plane's minimum gap is always at a corner.
+      Words candidates;
+      auto distance = [&](Point p) { return gap(shape, f, p); };
+      for (U face = 0; face < cloth.triangles.size() / 3; ++face) {
+        auto tri = surface.face(face);
+        auto center = (tri.v[0] + tri.v[1] + tri.v[2]) * (1. / 3);
+        // Signed distance can decrease by at most the distance travelled.
+        double d = distance(center);
+        for (auto v : tri.v)
+          if (d <= 0 || (v - center).norm2() >= d * d) {
+            candidates.push_back(face);
+            break;
+          }
+      }
+      surfaceMM = std::max(surfaceMM, sample(f, k, true, candidates, distance));
+    }
+    if (surfaceMM > 0)
+      row["surfaceDepthMM"] = surfaceMM;
     if (f)
       row["maxStrainPct"] = stretch;
     if (f > 0 && f + 1 < b.frames)
@@ -236,7 +258,8 @@ int analyze(const Scene &s, const Bake &b, const vector<string> &args) {
         auto n = l.surface.count(other, a, b, obstacle && closed[id] ? &crossed : nullptr);
         if (!crossed.empty()) {
           auto &value = row["layers"][l.cloth.name]["surfaceDepthMM"];
-          double depth = l.sample(f, id, other, crossed);
+          double depth =
+              l.sample(f, id, false, crossed, [&](Point p) { return other.gap(p, true); });
           if (value.is_null() || depth > value.get<double>())
             value = depth;
         }

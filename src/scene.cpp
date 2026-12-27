@@ -140,7 +140,8 @@ void Scene::topology() {
     check(m[0] > 0 &&
               std::all_of(m.begin(), m.end(), [](double x) { return std::isfinite(x) && x >= 0; }),
           "Invalid material");
-    add(b["bodyRanges"], {offset, n, U(colliders.size() + 1 + id), layer.lining ? 65535u : ~0u});
+    add(b["bodyRanges"],
+        {offset, n, U(colliders.size() + 1 + id), layer.lining ? 65535u : layer.filter});
     if (layer.animated)
       add(b["bodyParams"], {0, bits(1), bits(layer.membrane), bits(layer.regularization)});
     else
@@ -291,13 +292,13 @@ void Scene::topology() {
   csr(b, "v2h", v2h);
   filter(*this);
 }
-// The checkpoint stores row-major half matrices. GPU kernels consume
+// The checkpoint stores row-major matrices. GPU kernels consume
 // transposed blocks and padded xyz outputs, with a float scale head.
-void Scene::weights(const unsigned char *model) {
+template <class T> static vector<T> packWeights(const unsigned char *model) {
   static_assert(std::endian::native == std::endian::little);
   check(std::memcmp(model, "NEDW", 4) == 0, "Invalid NEDW checkpoint");
-  vector<uint16_t> in(113574), w(113672);
-  std::memcpy(in.data(), model + 32, in.size() * 2);
+  vector<T> in(113574), w(113672);
+  std::memcpy(in.data(), model + 32, in.size() * sizeof(T));
   std::copy_n(in.begin(), 103680, w.begin());
   auto transpose = [&](U from, U to, U rows, U cols, U stride) {
     for (U i = 0; i < rows; i++)
@@ -314,15 +315,26 @@ void Scene::weights(const unsigned char *model) {
   std::copy_n(in.begin() + 113187, 96, w.begin() + 113284);
   transpose(113283, 113380, 3, 96, 3);
   std::copy_n(in.begin() + 113571, 3, w.begin() + 113668);
-  auto &half = buffers["nedo-weights-f16"];
-  half.resize(w.size() / 2);
-  std::memcpy(half.data(), w.data(), w.size() * 2);
+  return w;
+}
+
+void Scene::weights(const unsigned char *model) {
+  check(model[8] == (fp32 ? 0 : 1), "Incorrect NEDW precision");
   auto &full = buffers["nedo-weights-fp32"];
-  for (auto h : w) {
-    int exp = (h >> 10) & 31;
-    int frac = h & 1023;
-    float val = std::ldexp(float(frac + (exp ? 1024 : 0)), (exp ? exp : 1) - 25);
-    full.push_back(bits(h & 32768 ? -val : val));
+  if (fp32) {
+    full = packWeights<U>(model);
+  } else {
+    auto w = packWeights<uint16_t>(model);
+    auto &half = buffers["nedo-weights-f16"];
+    half.resize(w.size() / 2);
+    std::memcpy(half.data(), w.data(), w.size() * 2);
+    full.reserve(w.size());
+    for (auto h : w) {
+      int exp = (h >> 10) & 31;
+      int frac = h & 1023;
+      float val = std::ldexp(float(frac + (exp ? 1024 : 0)), (exp ? exp : 1) - 25);
+      full.push_back(bits(h & 32768 ? -val : val));
+    }
   }
   float scale;
   std::memcpy(&scale, model + 24, 4);

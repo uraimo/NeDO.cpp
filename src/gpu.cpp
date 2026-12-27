@@ -31,7 +31,7 @@ void checkGPU() {
   if (!error.empty())
     throw std::runtime_error("Dawn: " + error);
 }
-string probe() {
+string probe(bool &fp32) {
   instance = CreateInstance();
   check(bool(instance), "No Dawn instance");
   RequestAdapterOptions options;
@@ -51,11 +51,11 @@ string probe() {
                             done = true;
                           });
   waitFor(done);
-  check(adapter && adapter.HasFeature(FeatureName::ShaderF16),
-        "A GPU supporting shader-f16 is required");
+  check(bool(adapter), "No Dawn GPU adapter");
+  fp32 = fp32 || !adapter.HasFeature(FeatureName::ShaderF16);
   FeatureName f = FeatureName::ShaderF16;
   DeviceDescriptor desc;
-  desc.requiredFeatureCount = 1;
+  desc.requiredFeatureCount = fp32 ? 0 : 1;
   desc.requiredFeatures = &f;
   desc.SetDeviceLostCallback(CallbackMode::AllowSpontaneous,
                              [](const Device &, DeviceLostReason r, StringView msg) {
@@ -101,15 +101,24 @@ struct Compute {
   ComputePassEncoder pass;
   U n, g, f, h, e, grid, steps = 0;
   float invDt;
-  Floats pins, targets;
+  Floats pins, targets, forces;
+  bool surface;
   Words primitives;
   Words springs;
   explicit Compute(Scene &scene)
       : s(scene), n(s.verts), g(s.cloth.size()), f(s.faces), h(s.hinges), e(s.edges), grid(n / 64),
         invDt(s.steps * s.fps), pins(n * 4), targets(s.animated ? n * 4 : 0),
-        springs((s.springs.size() + s.attachments.size()) * 20) {
+        surface(s.surfaceContacts()), springs((s.springs.size() + s.attachments.size()) * 20) {
     initialize();
-    for (auto &k : kernels) {
+    for (auto k : kernels) {
+      if (s.fp32 && (k.module == "nnEncodeF16" || k.module == "nnUpdateF16")) {
+        k.module.resize(k.module.size() - 3);
+        for (auto &resource : k.resources)
+          if (resource == "nedo-weights-f16")
+            resource = "nedo-weights-fp32";
+      }
+      if (!surface && k.module.starts_with("analyticSurface"))
+        continue;
       if (k.name.starts_with("anim_body_") && !s.animated)
         continue;
       if (k.name == "eval_surface_attachments" && s.attachments.empty())
@@ -185,7 +194,7 @@ struct Compute {
     allocate("bodyAabbs", g * 32);
     allocate("bodyCull", g * 512);
     allocate("wakeSticky", 16);
-    allocate("h0AndV", n * 384);
+    allocate("h0AndV", n * (s.fp32 ? 768 : 384));
     allocate("groupStats", s.groups * 16);
     // Give each tile (or each vertex for disconnected panels) one private slot.
     // Avoid allocating a dense groups-by-vertices table.
@@ -236,18 +245,30 @@ struct Compute {
       allocate(key + "bvh", m.triangles.size() / 3 * 64);
       allocate(key + "verts", s.colliders[i].pose.count * 32);
       allocate(key + "tris", m.triangles.size() / 3 * 16);
-      uniform(key + "uniform", {0,        0,
-                                0,        bits(s.colliders[i].friction),
-                                0,        0,
-                                0,        bits(s.colliders[i].queryDistance),
-                                0,        0,
-                                0,        bits(1),
-                                0,        0,
-                                0,        bits(1),
-                                body,     bits(s.bodyStiffness()),
-                                friction, n,
-                                ~0u,      U(closedSurface(m.triangles)),
-                                0,        0});
+      uniform(key + "uniform", {0,
+                                0,
+                                0,
+                                bits(s.colliders[i].friction),
+                                0,
+                                0,
+                                0,
+                                bits(s.colliders[i].queryDistance),
+                                0,
+                                0,
+                                0,
+                                bits(1),
+                                0,
+                                0,
+                                0,
+                                bits(1),
+                                body,
+                                bits(s.bodyStiffness()),
+                                friction,
+                                n,
+                                s.colliders[i].filter,
+                                U(closedSurface(m.triangles)),
+                                0,
+                                0});
     }
     uniform("uPredict", Words(12));
     uniform("uVertexBase", Words(12));
@@ -363,7 +384,7 @@ struct Compute {
       variant("init", "uDatCommitInit");
       variant("iter", "uDatCommitIter");
     }
-    if (k.name == "dat_init")
+    if (k.name == "dat_init" || k.name.starts_with("dat_analytic_surface"))
       variant("iter", "uDatInitIter");
     if (k.name.starts_with("dat_pin_sweep"))
       variant("final", "uDatPinSweepFinal");
@@ -412,6 +433,18 @@ struct Compute {
       indirect("dat_init", 48, "iter");
     else
       run("dat_init", grid);
+    if (surface) {
+      // Reuse stretch scratch after its gradient has been gathered. Retry
+      // uses the same refresh gate as dat_init, for faces and vertices.
+      if (retry) {
+        indirect("dat_analytic_surface", 24, "iter");
+        indirect("dat_analytic_surface_apply", 48, "iter");
+      } else {
+        const string mode = neural ? "iter" : "";
+        run("dat_analytic_surface", ceilDiv(f, 64), mode);
+        run("dat_analytic_surface_apply", grid, mode);
+      }
+    }
     if (sweep) {
       string mode = last ? "final" : "";
       indirect("dat_pin_sweep_vt", retry ? 96 : 0, mode);
@@ -449,6 +482,8 @@ struct Compute {
     run("eval_constraints", ceilDiv(std::max(springs.size() / 20, s.stitches.size()), 64));
     indirect("cloth_vt_gradient", 132);
     indirect("cloth_ee_gradient", 144);
+    if (surface)
+      run("analytic_surface_grad", ceilDiv(f, 64));
     run("nn_reduce_per_group", s.groups);
     run("nn_encode", n / 32);
     run("nn_update", n / 32);
@@ -457,6 +492,10 @@ struct Compute {
   }
   void advance(U frame, U sub) {
     double fraction = double(sub + 1) / s.steps;
+    if (!s.forces.empty()) {
+      s.sampleForces(frame, sub, forces);
+      upload("extForce", forces);
+    }
     if (!sub) {
       auto [x, y, z] = s.gravity[frame];
       uniform("uPredict",
@@ -565,7 +604,7 @@ struct Compute {
     // indirect dispatches once the proposal fits the current snapshot.
     constexpr U repeats = 8;
     for (U i = 0; i < repeats; i++)
-      project(false, i != 0, motion > 0, i + 1 == repeats);
+      project(false, i != 0, motion > 0 || surface, i + 1 == repeats);
     for (U i = 0; i < s.iterations; i++)
       iterate();
     run("finalize_step", grid);
@@ -637,11 +676,12 @@ struct Compute {
   }
 };
 } // namespace
-Result simulate(Scene &s) {
+Result simulate(Scene &s, bool newer) {
   auto start = Clock::now();
   Result r;
-  r.adapter = probe();
-  std::cerr << r.adapter << '\n';
+  r.adapter = probe(s.fp32);
+  s.weights(s.fp32 ? (newer ? model08fp32 : model05fp32) : (newer ? model08fp16 : model05fp16));
+  std::cerr << r.adapter << (s.fp32 ? " / FP32\n" : " / FP16\n");
   Compute compute(s);
   r.xyz.resize(size_t(s.frames) * s.stride);
   auto p = r.xyz.data();

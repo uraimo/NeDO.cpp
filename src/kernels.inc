@@ -48,3 +48,6 @@
 {"anim_body_rest_shape", "animBodyRestShape", "", {"uAnimRest", "inertial", "clothFaces", "bodyParams", "clothDmInv", "clothMat"}},
 {"anim_body_laplacian", "animBodyLaplacian", "", {"uAnimLap", "candPin", "inertial", "surfEdges", "bodyParams", "forceAccum"}},
 {"eval_surface_attachments", "surfaceAttachments", "", {"uSurface", "candPin", "surfaceAttachments", "springsBuf", "posMass"}},
+{"analytic_surface_grad", "analyticSurfaceGrad", "", {"uVertexBase", "posMass", "candPin", "surfFaces", "vertProps", "analyticColliders", "bodyCull", "forceAccum"}},
+{"dat_analytic_surface", "analyticSurfaceDat", "", {"uDatInitPredict", "candPin", "dispBuf", "surfFaces", "analyticColliders", "bodyCull", "faceCornerGrad"}},
+{"dat_analytic_surface_apply", "analyticSurfaceDat", "", {"uDatInitPredict", "candPin", "dispBuf", "proposed", "analyticColliders", "bodyCull", "faceCornerGrad", "v2fRowPtr", "v2fColIdx"}},

@@ -13,13 +13,14 @@ const char *help = R"(NeDO.cpp | native cloth simulation with Dawn
   nedo --export INPUT OUTPUT NEW_DIRECTORY [--format pc2|obj]
   nedo --probe
   nedo --self-test
-  nedo --example OUTPUT [--checkpoint 05|08] [--no-determinism]
-  nedo INPUT OUTPUT [--checkpoint 05|08] [--no-determinism]
+  nedo --example OUTPUT [--checkpoint 05|08] [--fp32] [--no-determinism]
+  nedo INPUT OUTPUT [--checkpoint 05|08] [--fp32] [--no-determinism]
 INPUT is a nedo.scene/1 JSON file or a directory with walk.json and walk.bin.
 Use a new directory for each bake or export. Export defaults to NeDO rollout.npz.
 Analysis and comparison write JSON and exit 3 if a requested limit is exceeded.
 Use --example as INPUT for the built-in swatch in --analyze and --export.
 Deterministic mode (default) uses fixed-point force sums and ordered neural pooling.
+--fp32 selects full precision inference (automatic without shader-f16).
 --no-determinism uses floating-point accumulation.
 05 selects 2026-12-05 (default), 08 selects 2026-12-08.
 )";
@@ -108,6 +109,7 @@ Scene load(const fs::path &dir, Json &j) {
   for (auto &name : names) {
     auto &c = s.colliders.emplace_back();
     auto &obj = j.at(name);
+    c.filter = collisionFilter(obj);
     c.pose = pose(obj);
     if (name != "body") {
       c.queryDistance = .045f;
@@ -129,6 +131,7 @@ Scene load(const fs::path &dir, Json &j) {
     auto &obj = j.at(name);
     auto &l = s.cloth.emplace_back();
     l.name = name;
+    l.filter = collisionFilter(obj);
     l.pose = pose(obj);
     l.offset = offset;
     offset += ceilDiv(l.pose.count, 64) * 64;
@@ -234,8 +237,9 @@ void save(const fs::path &dir, const Scene &s, const Result &r, Json &j, bool ne
                {"spatialReinforcement", !r.linings.empty()},
                {"adapter", r.adapter},
                {"checkpoint", newer ? "2026-12-08" : "2026-12-05"},
-               {"sha", string(newer ? digest08 : digest05)},
-               {"precision", "f16"},
+               {"sha", string(s.fp32 ? (newer ? digest08fp32 : digest05fp32)
+                                     : (newer ? digest08fp16 : digest05fp16))},
+               {"precision", s.fp32 ? "f32" : "f16"},
                {"deterministic", s.deterministic},
                {"frames", s.frames},
                {"substeps", s.steps},
@@ -254,6 +258,8 @@ void save(const fs::path &dir, const Scene &s, const Result &r, Json &j, bool ne
   meta["solverGroups"] = s.groups;
   meta["initialization"] = s.initialization;
   meta["collisionBackend"] = s.cachedBounds ? "cached" : "direct";
+  meta["surfaceContacts"] = s.surfaceContacts();
+  meta["externalForces"] = s.forces.size();
   meta["analyticColliders"] = s.primitives.size();
   meta["surfaceAttachments"] = s.attachments.size();
   meta["animatedBodies"] = Json::array();
@@ -328,7 +334,7 @@ void writeExample(const fs::path &dir) {
 void tests() {
   auto s = example();
   s.topology();
-  s.weights(model05);
+  s.weights(model05fp16);
   check(s.faces == 1536 && s.edges == 2360 && s.hinges == 2248 && s.verts == 832,
         "Swatch topology failed");
   check(!s.layered() && s.filterRings() == 2 && s.groups == 1, "Wrong single-layer settings");
@@ -345,9 +351,37 @@ void tests() {
         "Weight packing failed");
   auto t = example();
   t.topology();
-  t.weights(model08);
+  t.weights(model08fp16);
   check(t.buffers.at("nedo-weights-f16") != s.buffers.at("nedo-weights-f16"),
         "Identical checkpoints");
+  Scene gust;
+  gust.frames = 2;
+  gust.steps = 2;
+  gust.cloth.resize(1);
+  gust.cloth[0].name = "sheet";
+  gust.cloth[0].pose.count = 2;
+  gust.cloth[0].offset = 64;
+  gust.verts = 128;
+  readOptions(gust, Json::parse(R"({"externalForces":[
+    {"mesh":"sheet","force":[0,-1,0]},
+    {"mesh":"sheet","vertices":[1],"force":[[0,0,0],[2,4,0]]}]})"));
+  Floats forces;
+  gust.sampleForces(1, 0, forces);
+  check(forces[256] == 0 && forces[257] == -1 && forces[260] == 1 && forces[261] == 1 &&
+            forces[265] == 0,
+        "Incorrect force interpolation or vertex range");
+  gust.sampleForces(1, 1, forces);
+  check(forces[260] == 2 && forces[261] == 3, "Forces accumulated across steps");
+  check(collisionFilter({{"collisionGroup", 3}, {"collisionMask", 32768}}) == 0x80000003u,
+        "Incorrect collision filter");
+  Scene full;
+  full.fp32 = true;
+  full.weights(model05fp32);
+  check(full.buffers.at("nedo-weights-fp32").front() == 0x3eae45ffu &&
+            !full.buffers.contains("nedo-weights-f16"),
+        "FP32 weight packing failed");
+  full.weights(model08fp32);
+  check(full.buffers.at("nedo-weights-fp32").front() == 0x3e9fc8cau, "Wrong FP32 checkpoint");
   Mesh m;
   m.positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
   m.triangles = {0, 1, 2};
@@ -395,7 +429,9 @@ int main(int argc, char **argv) {
       return 0;
     }
     if (args.size() == 1 && args[0] == "--probe") {
-      std::cout << probe() << " / shader-f16\n";
+      bool full = false;
+      auto adapter = probe(full);
+      std::cout << adapter << (full ? " / FP32 only\n" : " / shader-f16 and FP32\n");
       return 0;
     }
     if (args.size() == 1 && args[0] == "--self-test") {
@@ -429,11 +465,14 @@ int main(int argc, char **argv) {
       return 0;
     }
     bool newer = false, checkpointSet = false;
-    bool deterministic = true;
+    bool deterministic = true, fp32 = false;
     for (size_t i = 2; i < args.size(); ++i) {
       if (args[i] == "--no-determinism") {
         check(deterministic, "Duplicate --no-determinism");
         deterministic = false;
+      } else if (args[i] == "--fp32") {
+        check(!fp32, "Duplicate --fp32");
+        fp32 = true;
       } else if (args[i] == "--checkpoint") {
         check(!checkpointSet, "Duplicate --checkpoint");
         checkpointSet = true;
@@ -455,8 +494,8 @@ int main(int argc, char **argv) {
     Scene s = args[0] == "--example" ? example() : load(args[0], j);
     prepare(s, j);
     s.deterministic = deterministic;
-    s.weights(newer ? model08 : model05);
-    auto r = simulate(s);
+    s.fp32 = fp32;
+    auto r = simulate(s, newer);
     save(output, s, r, j, newer);
   } catch (const std::exception &e) {
     std::cerr << "nedo: " << e.what() << '\n';

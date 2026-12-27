@@ -92,7 +92,37 @@ The top-level `colliders` array accepts these five shapes. See [contacts.json](e
 | `box` | `center`, XYZ `halfExtents`, optional `rotation` |
 | `cylinder` | `center`, `radius`, `halfHeight`, optional `rotation`. Local axis is Y |
 
-Use a single value or a track of exactly `frames` values **including frame zero** for centres, endpoints, plane offsets and rotations. Rotations use XYZW quaternions with identity `[0,0,0,1]`. The solver samples contacts at vertices and limits motion during projection. Use enough vertices to resolve small obstacles. A large triangle can straddle a feature between samples.
+Use a single value or a track of exactly `frames` values **including frame zero** for centres, endpoints, plane offsets and rotations. Rotations use XYZW quaternions with identity `[0,0,0,1]`. For spheres, capsules, boxes and cylinders, the solver checks cloth faces as well as vertices. It distributes contact forces across the corners and adjusts the proposed motion to reduce tunnelling. During projection, each face writes its own corner corrections. Vertices gather these corrections in a fixed order. Planes need only vertex tests because their signed distance varies linearly over a face.
+
+Small fast-moving obstacles can still pass through coarse cloth. Increase `substeps` or refine the mesh in the contact region. Face-level checks add work for scenes with nonplanar analytic colliders. Prescribed triangle obstacles use the separate vertex-to-mesh contact path.
+
+## Collision filtering
+
+Set `collisionGroup` and `collisionMask` on any mesh or analytic collider. Each is an unsigned 16-bit bitset from 0 to 65535, defaulting to 65535 (all bits set). A group describes membership. A mask selects the groups the object accepts. **Both sides must accept the other** for two distinct objects to collide.
+
+| Object | Group | Mask | Result |
+| --- | ---: | ---: | --- |
+| Cloth | 1 | 6 | Accepts groups 2 and 4 |
+| Sphere | 2 | 1 | Collides with the cloth |
+| Box | 4 | 2 | Ignores the cloth because its own mask excludes group 1 |
+
+A zero mask disables contact with other objects. `selfContact` controls collisions within the mesh separately. Filters leave pins, stitches and attachments intact. For physical inspection, `--analyze` reports overlaps even when a pair was intentionally excluded.
+
+## External forces
+
+The optional top-level `externalForces` array works with single-file scenes and packed inputs. For the flag above, add this property to the scene object.
+
+```json
+{
+  "externalForces": [
+    {"mesh":"flag", "vertices":[1,3], "force":[0,0.002,0]}
+  ]
+}
+```
+
+Each selected vertex gets a world-space XYZ force in newtons. Omit `vertices` to load every vertex of a visible simulated mesh. A supplied list must contain distinct local indices. Pins still follow their targets. Multiple entries add together. The example applies 0.002 N **per vertex**, so its total is 0.004 N. Refining a mesh can change the total applied force.
+
+For a gust, use one XYZ vector per frame including frame zero, as in [gust.json](examples/gust.json). The solver interpolates the force at each substep endpoint. These are prescribed loads. They do not model airflow or compute pressure from surface orientation. A scene can have up to 4,096 entries with 1,048,576 targeted vertices across all entries.
 
 ## Solver settings
 
@@ -117,6 +147,6 @@ These options draw on upstream [component scaling](https://github.com/zhojyu/ned
 
 ## Output and limits
 
-The [result layout](FORMAT.md#limits-and-result-layout) includes cloth and animated surfaces in input order. Triangle obstacles and analytic colliders stay out of the exported meshes. Read `solverGroups`, `animatedBodies`, `surfaceAttachments` and `analyticColliders` in `web-dat.json` to check what ran.
+The [result layout](FORMAT.md#limits-and-result-layout) includes cloth and animated surfaces in input order. Triangle obstacles and analytic colliders stay out of the exported meshes. Read `solverGroups`, `animatedBodies`, `surfaceAttachments` and `analyticColliders` in `web-dat.json` to check what ran. `surfaceContacts` indicates whether the analytic face passes ran. `externalForces` counts force entries.
 
 The JSON size limit is 128 MiB. Allow up to 32 simulated meshes, 16 triangle obstacles, 128 analytic colliders, 131,072 attachments and 4,096 connected groups. Each cloth mesh can have up to 16,384 vertices. Across simulated meshes, allow 131,072 vertices after rounding each mesh up to a multiple of 64, 250,000 faces and 400,000 edges. The position stream is limited to 96,000,000 bytes.

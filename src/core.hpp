@@ -40,6 +40,7 @@ struct Track {
 };
 bool closedSurface(const Words &triangles);
 struct Collider {
+  U filter = ~0u;
   Track pose;
   Mesh mesh;
   float friction = 1.f, queryDistance = .05f;
@@ -47,6 +48,7 @@ struct Collider {
 using Vec3 = std::array<float, 3>;
 using Quat = std::array<float, 4>;
 struct Primitive {
+  U filter = ~0u;
   U type = 0;
   float radius = 0, friction = 0;
   vector<Vec3> p0, p1;
@@ -54,6 +56,7 @@ struct Primitive {
   double pack(U frame, U sub, U steps, Words &out) const;
 };
 struct Cloth {
+  U filter = ~0u;
   string name;
   U offset = 0, hostLayer = 0;
   Track pose;
@@ -79,17 +82,28 @@ struct Attachment {
   Vec3 bary, localOffset;
   float stiffness, damping, maxForce;
 };
+struct ExternalForce {
+  U layer;
+  Words vertices;
+  vector<Vec3> samples;
+};
 struct Scene {
   U frames = 0, steps = 0, iterations = 0, verts = 0, faces = 0, edges = 0, hinges = 0, stride = 0;
   float bodyRadius = .002f, clothRadius = .002f;
   float fps = 30;
   string scaleScope = "global", initialization = "adaptive";
   U groups = 0;
-  bool deterministic = true, cachedBounds = false, animated = false;
+  bool fp32 = false, deterministic = true, cachedBounds = false, animated = false;
   vector<Cloth> cloth;
   vector<Collider> colliders;
   vector<Primitive> primitives;
   vector<Attachment> attachments;
+  vector<ExternalForce> forces;
+  bool surfaceContacts() const {
+    return std::any_of(primitives.begin(), primitives.end(),
+                       [](const auto &p) { return p.type != 0; });
+  }
+  void sampleForces(U frame, U sub, Floats &out) const;
   vector<Spring> springs;
   vector<Stitch> stitches;
   vector<std::array<float, 3>> gravity;
@@ -107,8 +121,8 @@ struct Scene {
   void topology();
   void weights(const unsigned char *);
 };
-extern const unsigned char model05[], model08[];
-extern const char digest05[], digest08[];
+extern const unsigned char model05fp16[], model08fp16[], model05fp32[], model08fp32[];
+extern const char digest05fp16[], digest08fp16[], digest05fp32[], digest08fp32[];
 extern const std::map<string, const char *> shaders;
 struct InlayGap {
   double p95MM, maxMM;
@@ -119,5 +133,5 @@ struct Result {
   double setup = 0, seconds = 0, first = 0, pinMM = 0;
   string adapter;
 };
-Result simulate(Scene &);
-string probe();
+Result simulate(Scene &, bool newer);
+string probe(bool &fp32);

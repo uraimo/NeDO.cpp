@@ -12,11 +12,25 @@
 
 This independent port uses GPU kernels adapted from [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0). C++ handles mesh preparation, collision geometry, GPU dispatch and file I/O. Dawn runs the WGSL compute shaders via Metal or Vulkan. Both models and the shaders are embedded in one native executable. Running it requires no browser, JavaScript, WebAssembly, Python, CUDA or separate model download.
 
-## Changes in 0.5.0
+## Changes in 0.6.0
 
-This release follows [NeDO’s base settings](https://github.com/zhojyu/nedo/blob/main/config.yaml) and [prediction and update rules](https://github.com/zhojyu/nedo/blob/main/nedo/solver/solver.py) more closely. It uses global neural scaling by default, up to eight projection passes and a limit on the scale carried into the next iteration. For stitched or layered garments, NeDO.cpp selects contact settings from the [two-layer example](https://github.com/zhojyu/nedo/blob/main/examples/configs/two-layers.yaml). See [solver settings](SCENES.md#solver-settings) for the selection rule. For prescribed triangle obstacles, the solver builds contact planes once per substep and includes motion of the closest triangle in friction. Closed obstacles use ray parity for the inside test with a local normal fallback.
+- Cloth triangles now respond to small [analytic obstacles](SCENES.md#analytic-colliders) between vertices. This runs automatically for spheres, capsules, boxes and cylinders. Recheck bakes that use these shapes, including packed scenes with a tracked seat.
+- Set [collision groups and masks](SCENES.md#collision-filtering) per mesh or obstacle. Omit both fields to keep all existing contacts.
+- Apply [external forces](SCENES.md#external-forces) to a whole mesh or selected vertices. The [gust example](examples/gust.json) lifts two corners of a pinned flag for a few frames.
+- Both checkpoints now include FP32 weights. Dawn automatically uses FP32 when the adapter lacks `shader-f16`. Use `--fp32` to try it on any supported GPU.
 
-**Recheck approved animations when upgrading.** Existing JSON scenes and packed inputs still load. Explicit material, timing, radii and scale settings take precedence. Defaults and contact calculations have changed, so motion can change. Keep the original position stream for exact playback. The native implementation uses Dawn, FP16 neural inference and deterministic reductions. It does not guarantee numerical parity with the Python/CUDA solver.
+```sh
+./build/nedo examples/gust.json gust
+./build/nedo examples/gust.json gust-full --fp32
+./build/nedo --compare gust gust-full
+./build/nedo --analyze examples/gust.json gust
+```
+
+### Solver defaults since 0.5.0
+
+NeDO.cpp follows [NeDO’s base settings](https://github.com/zhojyu/nedo/blob/main/config.yaml) and [prediction and update rules](https://github.com/zhojyu/nedo/blob/main/nedo/solver/solver.py) more closely. It uses global neural scaling by default, up to eight projection passes and a limit on the scale carried into the next iteration. For stitched or layered garments, NeDO.cpp selects contact settings from the [two-layer example](https://github.com/zhojyu/nedo/blob/main/examples/configs/two-layers.yaml). See [solver settings](SCENES.md#solver-settings) for the selection rule. For prescribed triangle obstacles, the solver builds contact planes once per substep and includes motion of the closest triangle in friction. Closed obstacles use ray parity for the inside test with a local normal fallback.
+
+**Recheck approved animations when upgrading.** Existing JSON scenes and packed inputs still load. Explicit material, timing, radii and scale settings take precedence. Defaults and contact calculations have changed, so motion can change. Keep the original position stream for exact playback. The native implementation uses Dawn and deterministic reductions by default. It does not guarantee numerical parity with the Python/CUDA solver.
 
 In scripts, omit the old `--deterministic` switch and replace `--no-deterministic` with `--no-determinism`. This is the only switch for accumulation mode.
 
@@ -29,7 +43,7 @@ Use a C++20 compiler and CMake 3.24 or newer. Run the commands from the director
 | macOS | Xcode Command Line Tools and CMake | Metal, tested on Apple M1 Pro |
 | Linux x86-64 | GCC or Clang, CMake and Make, targeting Ubuntu 24.04 | Vulkan loader and a compatible GPU driver |
 
-The GPU must expose WebGPU `shader-f16`. You can build, test, validate inputs and compare existing runs without GPU access.
+Simulation needs a GPU accessible to Dawn. Run `--probe` to check the selected adapter and available inference precision. You can build, test, validate inputs and compare existing runs without GPU access.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -56,7 +70,7 @@ Every output path must be **a new directory** with an existing parent. Progress 
 
 ## Compare the two models
 
-The [upstream checkpoints](https://github.com/zhojyu/nedo/tree/main/checkpoints) are bundled as FP16 NEDW files from Web Sim. Select `05` for **2026-12-05**, the Web Sim default, or `08` for **2026-12-08**. The default here is `05`. The selection changes only the weights. This port does not track every change to the original Python solver.
+The [upstream checkpoints](https://github.com/zhojyu/nedo/tree/main/checkpoints) are bundled as FP16 and FP32 NEDW files from Web Sim. Select `05` for **2026-12-05**, the Web Sim default, or `08` for **2026-12-08**. The default here is `05`. The selection changes only the weights. This port does not track every change to the original Python solver.
 
 ```sh
 ./build/nedo --write-example swatch
@@ -71,6 +85,12 @@ The comparison measures the 3D distance between corresponding vertices in millim
 `peak` locates the first maximum by zero-based frame and global vertex. When layer counts are available it also gives the layer name and local vertex index. Identical runs return `"peak": null`. A large separation compares two bakes at the same instant. Check the neighbouring frames and the mesh surface separately to assess motion and clipping.
 
 For a useful baseline, run the **same** checkpoint twice into different directories and compare those outputs too. Distance alone cannot tell you which simulation is more physically accurate.
+
+### Inference precision
+
+By default, the encoder and graph update use FP16 when available. `--fp32` uses the full-precision weights and FP32 arithmetic throughout inference. This doubles the storage for the network’s intermediate vertex features and can change both runtime and folds. The physics kernels and saved positions use FP32 in both cases. Read `precision` (`f16` or `f32`) and `sha` in `web-dat.json` to confirm which weights ran. If both runs selected FP32, the two gust commands above use the same settings.
+
+Precision and accumulation are independent. For instance, `nedo --example full --checkpoint 08 --fp32 --no-determinism` selects the December 8 FP32 weights with floating-point accumulation.
 
 ## Repeat a simulation
 
@@ -157,13 +177,13 @@ The last command shows example acceptance limits for a scene with closed obstacl
 | --- | --- |
 | `crossings` | Counts intersecting triangle pairs at each saved pose, including frame zero. Separates nonadjacent self-contact, different layers and triangle obstacles. `first` locates the first pair. One fold can intersect several faces. |
 | `vertexContact` | Minimum gap to prescribed triangle and analytic obstacles in mm. Negative gaps indicate vertices inside a solid. Open meshes provide unsigned distances only. |
-| `surfacePeak` | For faces crossing a closed triangle obstacle, samples the face and its edges on a grid with 30 subdivisions. A crossing can occur even when all corners are clear. `maxPenetrationMM` combines these samples with vertex depths. |
+| `surfacePeak` | Samples faces crossing closed triangle obstacles and faces near nonplanar analytic shapes on a grid with 30 subdivisions per edge. A crossing can occur even when all corners are clear. `maxPenetrationMM` combines these samples with vertex depths. |
 | `strainPct` | Absolute percentage change in each unique edge length from rest, including compression. Excludes frame zero. The peak identifies the edge and frame. |
 | `accelerationMS2`, `jitterMM` | Acceleration uses the centered second difference. The jitter estimate uses the magnitude of the fourth difference divided by 16, so alternating ±1 mm motion reads as 1 mm. Fast intentional motion also contributes. These need at least three and five frames respectively. |
 
 Use `--per-frame` to locate unusual frames. The optional limits `--max-crossings`, `--max-penetration-mm`, `--max-strain-pct` and `--max-jitter-mm` apply to the entire take. A penetration limit requires at least one obstacle and all triangle obstacles must be closed. The analyzer treats an obstacle as closed if every edge has two incident faces. Use non-self-intersecting solids for reliable inside tests.
 
-These checks cover visible meshes at saved poses. They can miss coplanar overlaps, contact between frames, small penetrations between samples and intersections with hidden interlinings. Analytic shapes are sampled at vertices only. Animated surfaces are visible layers and participate in triangle crossing tests.
+These checks cover visible meshes at saved poses. They can miss coplanar overlaps, contact between frames, small penetrations between samples and intersections with hidden interlinings. The analyzer checks the geometry even for pairs excluded by collision masks. Analytic penetration contributes to depth measurements. The crossing counts cover triangle pairs only. Animated surfaces are visible layers and participate in triangle crossing tests.
 
 ### Compare animations
 
@@ -203,7 +223,7 @@ Both write an `animation.json` manifest mapping layer names to files with zero-b
 
 - Simulate triangle cloth with pins, stitches, springs, interlinings, surface attachments and deformable animated bodies. Use prescribed triangle meshes or analytic shapes for obstacles. Training, dynamic rigid bodies and tetrahedral solids are outside this port.
 - [Solver settings](SCENES.md#solver-settings) control scaling, prediction and collision checks. The optional bounds cache runs on Dawn. The NVIDIA FastCollisionCUDA library is outside this build.
-- If `--probe` fails, check that the process can access a Metal or Vulkan device with `shader-f16`. A headless or sandboxed environment can hide the GPU. There is no CPU fallback for simulation.
+- If `--probe` fails, check that the process can access a Metal or Vulkan device. A headless or sandboxed environment can hide the GPU. There is no CPU fallback for simulation.
 - Run `--self-test` to check mesh topology, collision acceleration data and weight packing. [GitHub Actions](.github/workflows/build.yml) builds, tests and checks installation on macOS and Ubuntu without requiring a GPU. The workflow expects this directory at the repository root.
 - To include simulation tests on a GPU machine, configure with `-DNEDO_GPU_TESTS=ON`, rebuild and run the same `ctest` command.
 

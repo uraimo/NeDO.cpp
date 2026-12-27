@@ -33,10 +33,13 @@ The position track has 61 × 825 × 3 floats. Its last byte is at offset 603899,
 | `body` | Optional animated triangle collider with `pos` and `tri` fields |
 | `seat` | Optional array of one XYZ centre per frame, including frame zero. Drives a Y-axis cylinder with radius 0.152 m, half-height 0.030 m and friction 0.29 |
 | `colliders`, `attachments` | Optional [analytic obstacles and surface springs](SCENES.md#analytic-colliders). Attachments refer to visible layers by name |
+| `externalForces` | Optional [per-vertex loads](SCENES.md#external-forces). Reference a visible layer by name and supply one vector or one per frame |
 | `scaleScope`, `initialization`, `collisionBackend` | Optional [solver settings](SCENES.md#solver-settings). Packets default to `global`, `adaptive` and `direct` |
 | `full.aux` | Optional list of additional collider names. Each names a top-level object with `pos` and `tri` |
 | `radii` | Optional body and cloth contact radii in metres. Default `[0.002, 0.002]` |
 | `bytes` | Optional expected size of the output position stream in bytes |
+
+The [collision filter fields](SCENES.md#collision-filtering) `collisionGroup` and `collisionMask` are optional inline integers on layer objects, `body`, named auxiliary meshes and individual entries in `colliders`. Hidden interlinings remain excluded from contacts with other objects. The shorthand `seat` uses the default filter. Use an explicit cylinder for a custom filter. All additions live in `walk.json`. The layout of `walk.bin` is unchanged.
 
 ### Layer fields
 

@@ -41,6 +41,7 @@ Primitive primitive(const Json &o, U frames) {
   auto it = std::find(kinds.begin(), kinds.end(), o.at("type").get<string>());
   check(it != kinds.end(), "Unknown analytic collider");
   Primitive p;
+  p.filter = collisionFilter(o);
   p.type = it - kinds.begin();
   p.friction = scalar(o.value("friction", .3f));
   p.p1.resize(frames);
@@ -122,6 +123,7 @@ void mesh(Scene &s, const Json &o, Json &meta, size_t &total) {
   if (rigid) {
     check(s.colliders.size() < 16, "Too many triangle colliders");
     auto &c = s.colliders.emplace_back();
+    c.filter = collisionFilter(o);
     c.pose = std::move(t);
     c.mesh.triangles = std::move(tri);
     c.friction = scalar(o.value("friction", 1.f));
@@ -131,6 +133,7 @@ void mesh(Scene &s, const Json &o, Json &meta, size_t &total) {
   U id = s.cloth.size();
   check(id < 32, "Too many simulated meshes");
   Cloth &l = s.cloth.emplace_back();
+  l.filter = collisionFilter(o);
   l.name = name;
   l.pose = std::move(t);
   l.triangles = std::move(tri);
@@ -191,6 +194,38 @@ void mesh(Scene &s, const Json &o, Json &meta, size_t &total) {
 }
 } // namespace
 
+U collisionFilter(const Json &o) {
+  U group = integer(o.value("collisionGroup", Json(65535)), 65536);
+  U mask = integer(o.value("collisionMask", Json(65535)), 65536);
+  return group | (mask << 16);
+}
+
+void Scene::sampleForces(U frame, U sub, Floats &out) const {
+  out.assign(4 * verts, 0.f);
+  const float t = float(sub + 1) / steps;
+  for (const auto &load : forces) {
+    auto &mesh = cloth[load.layer];
+    Vec3 force = load.samples.front();
+    if (load.samples.size() > 1)
+      for (U k = 0; k < 3; ++k)
+        force[k] = std::lerp(load.samples[frame - 1][k], load.samples[frame][k], t);
+    auto apply = [&](U v) {
+      for (U k = 0; k < 3; ++k) {
+        float &value = out[4 * (mesh.offset + v) + k];
+        value += force[k];
+        check(std::isfinite(value), "External force overflow");
+      }
+    };
+    if (load.vertices.empty()) {
+      for (U i = 0; i < mesh.pose.count; ++i)
+        apply(i);
+    } else {
+      for (U i : load.vertices)
+        apply(i);
+    }
+  }
+}
+
 // Match the seven vec4 records consumed by the swept DAT and energy kernels.
 // Compute both ends from the same frame interval to avoid accumulating drift.
 double Primitive::pack(U frame, U sub, U steps, Words &out) const {
@@ -213,7 +248,7 @@ double Primitive::pack(U frame, U sub, U steps, Words &out) const {
   auto q = sample(rotation, sub + 1), prevQ = sample(rotation, sub);
   auto append = [&](const Vec3 &x, const Vec3 &y) {
     out.insert(out.end(),
-               {bits(x[0]), bits(x[1]), bits(x[2]), ~0u, bits(y[0]), bits(y[1]), bits(y[2]), 0});
+               {bits(x[0]), bits(x[1]), bits(x[2]), filter, bits(y[0]), bits(y[1]), bits(y[2]), 0});
   };
   append(a, b);
   append(prevA, prevB);
@@ -259,14 +294,39 @@ void readOptions(Scene &s, const Json &j) {
     for (auto &o : cs)
       s.primitives.push_back(primitive(o, s.frames));
   }
-  if (!j.contains("attachments"))
-    return;
   auto id = [&](const string &name) {
     for (U i = 0; i < s.cloth.size(); i++)
       if (s.cloth[i].name == name && !s.cloth[i].lining)
         return i;
-    throw std::runtime_error("Unknown attachment mesh: " + name);
+    throw std::runtime_error("Unknown simulated mesh: " + name);
   };
+  if (j.contains("externalForces")) {
+    const auto &loads = j.at("externalForces");
+    check(loads.is_array() && loads.size() <= 4096, "Invalid externalForces");
+    size_t count = 0;
+    for (const auto &o : loads) {
+      auto &load = s.forces.emplace_back();
+      load.layer = id(o.at("mesh"));
+      U n = s.cloth[load.layer].pose.count;
+      if (o.contains("vertices")) {
+        const auto &indices = o.at("vertices");
+        check(indices.is_array() && !indices.empty() && indices.size() <= n,
+              "Invalid force vertices");
+        std::set<U> seen;
+        for (const auto &index : indices) {
+          U vertex = integer(index, n);
+          check(seen.insert(vertex).second, "Duplicate force vertex");
+          load.vertices.push_back(vertex);
+        }
+      }
+      count += load.vertices.empty() ? n : load.vertices.size();
+      check(count <= 1048576, "Too many external force targets");
+      const auto &v = o.at("force");
+      load.samples = track<3>(v, v.is_array() && !v.empty() && v.front().is_array() ? s.frames : 1);
+    }
+  }
+  if (!j.contains("attachments"))
+    return;
   auto &list = j.at("attachments");
   check(list.is_array() && list.size() <= 131072, "Invalid attachments");
   for (auto &o : list) {

@@ -62,6 +62,19 @@ assert_field(OFF limits --max-strain-pct passed)
 assert_field(OFF limits --max-jitter-mm passed)
 assert_field(2 layers sheet jitterMM frame)
 assert_field(4 perFrame 4 frame)
+# The moving solver also protects face interiors. Verify that diagnostics
+# detect a sphere cutting through the face with all vertices in the clear.
+file(READ "${tmp}/scene.json" solid)
+string(JSON solid REMOVE "${solid}" meshes 1)
+string(JSON solid SET "${solid}" colliders [[
+  [{"type":"sphere","center":[0.31,0.31,0.15637],"radius":0.04}]
+]])
+file(WRITE "${tmp}/sphere.json" "${solid}")
+run(3 --analyze sphere.json a --max-penetration-mm 35 --per-frame)
+assert_field(0 layers sheet vertexContact insideSamples)
+assert_field(0 layers sheet surfacePeak analyticCollider)
+assert_field(0 layers sheet surfacePeak face)
+run(0 --analyze sphere.json a --max-penetration-mm 41)
 run(0 --export scene.json b cache --format pc2)
 run(1 --export scene.json b cache --format pc2)
 file(READ "${tmp}/cache/layer-00.pc2" header LIMIT 32 HEX)
