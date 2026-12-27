@@ -82,8 +82,7 @@ string probe(bool &fp32) {
 }
 namespace {
 using Clock = std::chrono::steady_clock;
-constexpr U vt = 262144, ee = 655360, cells = 32768;
-constexpr double gammaDat = .85;
+constexpr U cells = 32768;
 struct Kernel {
   string name, module, signature;
   vector<string> resources;
@@ -217,6 +216,7 @@ struct Compute {
     allocate("hashCounts", cells * 8);
     allocate("hashOffsets", (cells + 3 + g) * 8);
     allocate("hashBlockSums", 1024);
+    const U vt = s.vtBufferSize, ee = s.eeBufferSize;
     allocate("vtPairsRaw", vt * 8);
     allocate("eePairsRaw", ee * 8);
     allocate("vtPairs", vt * 8);
@@ -234,9 +234,9 @@ struct Compute {
     stage.size = n * 16 + 32 * s.steps;
     stage.usage = BufferUsage::CopyDst | BufferUsage::MapRead;
     staging = device.CreateBuffer(&stage);
-    double radius = s.queryRadius(), limit = .5 * gammaDat * radius;
-    auto dt = bits(1. / invDt), friction = bits(.01 / invDt), body = bits(s.bodyRadius),
-         cloth = bits(s.clothRadius), query = bits(radius), gamma = bits(gammaDat);
+    double radius = s.queryRadius(), limit = .5 * s.datGamma * radius;
+    auto dt = bits(1. / invDt), friction = bits(s.frictionEps / invDt), body = bits(s.bodyRadius),
+         cloth = bits(s.clothRadius), query = bits(radius), gamma = bits(s.datGamma);
     for (size_t i = 0; i < s.colliders.size(); i++) {
       auto &m = s.colliders[i].mesh;
       auto key = "trimesh-" + std::to_string(i + 1) + "-";
@@ -286,11 +286,12 @@ struct Compute {
     uniform("uExportForce", {n, f, 0, 1});
     uniform("uConstraints", {U(springs.size() / 20), U(s.stitches.size()), bits(invDt), 0});
     uniform("uContactEval",
-            {cloth, bits(1000), friction, bits(1e-5), vt, ee, body, bits(s.bodyStiffness())});
+            {cloth, bits(s.clothStiffness), friction, bits(s.edgeEps), vt, ee, body,
+             bits(s.bodyStiffness())});
     uniform("uHashFace", {f, 0, query, cells, 31, 5, 10, 29});
     uniform("uHashEdge", {e, 1, query, cells, 31, 5, 10, 29});
     uniform("uQueryVt", {n, f, query, vt, cells, 31, 5, 10, 29, 0, 0, 0});
-    uniform("uQueryEe", {e, query, bits(1e-5), ee, cells, 31, 5, 10, 29, cells + 3, 0, 0});
+    uniform("uQueryEe", {e, query, bits(s.edgeEps), ee, cells, 31, 5, 10, 29, cells + 3, 0, 0});
     uniform("uDatInitPredict", {n, U(s.primitives.size()), gamma, body, 1, 0, 0, 0});
     uniform("uDatInitIter", {n, U(s.primitives.size()), gamma, body, 0, 0, 0, 0});
     uniform("uDatPair", {gamma, vt, ee, s.cachedBounds ? n : 0});
@@ -506,7 +507,7 @@ struct Compute {
                n, 1, 0, 0, 0});
       uniform("uVertexBase",
               {bits(invDt * invDt), bits(x), bits(y), bits(z), bits(s.bodyRadius),
-               bits(s.bodyStiffness()), bits(.01 / invDt), n, U(s.primitives.size()), f, 0, 0});
+               bits(s.bodyStiffness()), bits(s.frictionEps / invDt), n, U(s.primitives.size()), f, 0, 0});
     }
     for (size_t i = 0; i < s.colliders.size(); i++) {
       auto &c = s.colliders[i];
@@ -598,8 +599,8 @@ struct Compute {
       run("anim_body_predict", grid);
       run("anim_body_rest_shape", ceilDiv(f, 64));
     }
-    if (!steps || g > 1)
-      refresh(!steps);
+    if (!steps || g > 1 || !s.reuseContacts)
+      refresh(!steps || !s.reuseContacts);
     // NeDO retries prediction up to eight times. The GPU disables unused
     // indirect dispatches once the proposal fits the current snapshot.
     constexpr U repeats = 8;
@@ -635,7 +636,9 @@ struct Compute {
     for (U j = 0; j < s.steps; j++) {
       auto p = data + 4 * n + j * 8;
       check(p[5] != 2, "Deterministic force accumulator overflow or nonfinite force");
-      check(!p[2] && !p[3] && !p[5] && !p[6], "Contact overflow or invalid GPU position");
+      check(!p[2], "Vertex-triangle contact overflow. Increase vtBufferSize");
+      check(!p[3], "Edge-edge contact overflow. Increase eeBufferSize");
+      check(!p[5] && !p[6], "Contact overflow or invalid GPU position");
     }
     for (const auto &l : s.cloth) {
       for (U i = 0; i < l.pose.count; i++) {

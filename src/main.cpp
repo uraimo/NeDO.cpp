@@ -7,6 +7,7 @@ namespace {
 const char *help = R"(NeDO.cpp | native cloth simulation with Dawn
   nedo --write-example INPUT
   nedo --validate INPUT
+  nedo --parameters INPUT
   nedo --compare OUTPUT_A OUTPUT_B [--per-frame] [--threshold-mm N ...] [--max-mm N] [--rms-mm N]
   nedo --analyze INPUT OUTPUT [--per-frame] [--max-crossings N] [--max-penetration-mm N]
                               [--max-strain-pct N] [--max-jitter-mm N]
@@ -18,7 +19,9 @@ const char *help = R"(NeDO.cpp | native cloth simulation with Dawn
 INPUT is a nedo.scene/1 JSON file or a directory with walk.json and walk.bin.
 Use a new directory for each bake or export. Export defaults to NeDO rollout.npz.
 Analysis and comparison write JSON and exit 3 if a requested limit is exceeded.
-Use --example as INPUT for the built-in swatch in --analyze and --export.
+Use --example as INPUT in --parameters, --analyze and --export.
+--parameters validates and prints resolved simulation settings as JSON without a GPU.
+Edit the input JSON to change material, collision and solver parameters.
 Deterministic mode (default) uses fixed-point force sums and ordered neural pooling.
 --fp32 selects full precision inference (automatic without shader-f16).
 --no-determinism uses floating-point accumulation.
@@ -91,7 +94,7 @@ Scene load(const fs::path &dir, Json &j) {
     s.bodyRadius = j.at("radii").at(0);
     s.clothRadius = j.at("radii").at(1);
     check(std::isfinite(s.bodyRadius) && s.bodyRadius > 0 && s.clothRadius > 0 &&
-              s.clothRadius < .020,
+              (s.clothRadius < .020 || j.contains("queryRadius")),
           "Unsupported contact radii");
   }
   auto pose = [&](const Json &o) {
@@ -109,11 +112,11 @@ Scene load(const fs::path &dir, Json &j) {
   for (auto &name : names) {
     auto &c = s.colliders.emplace_back();
     auto &obj = j.at(name);
-    c.filter = collisionFilter(obj);
     c.pose = pose(obj);
     if (name != "body") {
       c.queryDistance = .045f;
     }
+    readCollider(c, name, obj, s.bodyRadius);
     c.mesh.triangles = field<U>(binary, obj.at("tri"));
     check(c.mesh.triangles.size() % 3 == 0 && c.mesh.triangles.size() <= 3000000,
           "Invalid collider triangles");
@@ -132,6 +135,7 @@ Scene load(const fs::path &dir, Json &j) {
     auto &l = s.cloth.emplace_back();
     l.name = name;
     l.filter = collisionFilter(obj);
+    l.selfContact = obj.value("selfContact", true);
     l.pose = pose(obj);
     l.offset = offset;
     offset += ceilDiv(l.pose.count, 64) * 64;
@@ -208,6 +212,75 @@ void prepare(Scene &s, const Json &j) {
   check(bytes <= 96000000 && (!j.contains("bytes") || j.at("bytes") == bytes),
         "Invalid output size");
 }
+Json material(const Cloth &l) {
+  const auto &m = l.material;
+  return {{"density", m[0]},       {"triKe", m[1]},      {"triKa", m[2]},
+          {"edgeKe", m[3]},        {"friction", m[4]},   {"strainDamping", m[5]},
+          {"clothFriction", m[6]}, {"dampingRate", m[7]}};
+}
+Json parameters(const Scene &s) {
+  Json result = {{"frames", s.frames},
+                 {"fps", s.fps},
+                 {"substeps", s.steps},
+                 {"dt", 1. / (s.steps * s.fps)},
+                 {"iterations", s.iterations},
+                 {"bodyRadius", s.bodyRadius},
+                 {"clothRadius", s.clothRadius},
+                 {"bodyContactStiffness", s.bodyStiffness()},
+                 {"clothContactStiffness", s.clothStiffness},
+                 {"frictionEps", s.frictionEps},
+                 {"queryRadius", s.queryRadius()},
+                 {"filterRings", s.filterRings()},
+                 {"edgeEps", s.edgeEps},
+                 {"datGamma", s.datGamma},
+                 {"reuseContacts", s.reuseContacts},
+                 {"vtBufferSize", s.vtBufferSize},
+                 {"eeBufferSize", s.eeBufferSize},
+                 {"scaleScope", s.scaleScope},
+                 {"initialization", s.initialization},
+                 {"collisionBackend", s.cachedBounds ? "cached" : "direct"},
+                 {"meshes", Json::array()},
+                 {"colliders", Json::array()}};
+  if (!s.gravity.empty()) {
+    bool constant = std::all_of(s.gravity.begin(), s.gravity.end(),
+                                [&](auto v) { return v == s.gravity.front(); });
+    result["gravity"] = constant ? Json(s.gravity.front()) : Json(s.gravity);
+  }
+  auto filter = [](U bits) {
+    return Json{{"collisionGroup", bits & 65535u}, {"collisionMask", bits >> 16}};
+  };
+  for (const auto &l : s.cloth) {
+    Json mesh = filter(l.lining ? 65535u : l.filter);
+    mesh["name"] = l.name;
+    mesh["type"] = l.animated ? "animated" : l.lining ? "interlining" : "cloth";
+    mesh["selfContact"] = !l.lining && l.selfContact;
+    mesh["pins"] = l.pins.size();
+    if (l.animated) {
+      mesh["friction"] = l.material[4];
+      mesh["regularization"] = std::array{"none", "membrane", "laplacian"}.at(l.regularization);
+      mesh["membraneStiffness"] = l.membrane;
+      auto [lo, hi] = std::minmax_element(l.stiffness.begin(), l.stiffness.end());
+      mesh["targetStiffnessRange"] = {*lo, *hi};
+    } else {
+      mesh["material"] = material(l);
+      mesh["preserveRestCurvature"] = l.curved;
+    }
+    result["meshes"].push_back(std::move(mesh));
+  }
+  for (const auto &c : s.colliders) {
+    Json mesh = filter(c.filter);
+    mesh.update({{"type", "trimesh"}, {"name", c.name}, {"friction", c.friction},
+                 {"queryDistance", c.queryDistance}});
+    result["meshes"].push_back(std::move(mesh));
+  }
+  for (const auto &p : s.primitives) {
+    Json obstacle = filter(p.filter);
+    obstacle["type"] = std::array{"plane", "sphere", "capsule", "box", "cylinder"}.at(p.type);
+    obstacle["friction"] = p.friction;
+    result["colliders"].push_back(std::move(obstacle));
+  }
+  return result;
+}
 void save(const fs::path &dir, const Scene &s, const Result &r, Json &j, bool newer) {
   check(fs::create_directory(dir), "Output directory already exists");
   std::ofstream raw(dir / "web-dat.f32", std::ios::binary), obj(dir / "last.obj");
@@ -250,6 +323,7 @@ void save(const fs::path &dir, const Scene &s, const Result &r, Json &j, bool ne
                {"setup", r.setup},
                {"pinMaxMM", r.pinMM},
                {"stats", {{"stepCount", (s.frames - 1) * s.steps}, {"contactOverflowCount", 0}}}};
+  meta["parameters"] = parameters(s);
   meta["fps"] = s.fps;
   meta["filterRings"] = s.filterRings();
   meta["queryRadius"] = s.queryRadius();
@@ -290,11 +364,7 @@ void save(const fs::path &dir, const Scene &s, const Result &r, Json &j, bool ne
     meta["stitches"].push_back(seams);
     if (stays)
       meta["yokeSupports"].push_back(Json::array({l.name, stays}));
-    const auto &m = l.material;
-    Json fields = {{"density", m[0]},       {"triKe", m[1]},      {"triKa", m[2]},
-                   {"edgeKe", m[3]},        {"friction", m[4]},   {"strainDamping", m[5]},
-                   {"clothFriction", m[6]}, {"dampingRate", m[7]}};
-    meta["resolved"].push_back(Json::array({l.name, fields}));
+    meta["resolved"].push_back(Json::array({l.name, material(l)}));
   }
   check(inlay == r.linings.size(), "Unexpected lining report");
   for (auto key : {"inputs", "material", "full", "subject", "action", "program", "curved", "radii",
@@ -454,6 +524,13 @@ int main(int argc, char **argv) {
       if (args[0] == "--analyze")
         return analyze(scene, bake, args);
       exportAnimation(scene, bake, args);
+      return 0;
+    }
+    if (args.size() == 2 && args[0] == "--parameters") {
+      Json j;
+      auto s = args[1] == "--example" ? example() : load(args[1], j);
+      prepare(s, j);
+      std::cout << parameters(s).dump(2) << '\n';
       return 0;
     }
     if (args.size() == 2 && args[0] == "--validate") {

@@ -29,7 +29,7 @@ Coordinates are XYZ in metres, with Y up by default. Mesh indices are local and 
 | `substeps` | 10 | Integration steps per frame interval, 1–100 |
 | `iterations` | 30 | Learned updates per substep, 1–100 |
 | `gravity` | `[0,-9.81,0]` | Acceleration in m/s², one vector or one per frame |
-| `bodyRadius`, `clothRadius` | 0.002, 0.002 | Positive contact radii below 0.020 m |
+| `bodyRadius`, `clothRadius` | 0.002, 0.002 | Positive contact radii below the resolved `queryRadius` |
 
 Each entry in `meshes` needs a unique `name`, a `type`, a list of XYZ `positions` and a list of index triples in `triangles`. Use a consistent winding and avoid degenerate triangles, nonmanifold edges and isolated vertices.
 
@@ -126,14 +126,16 @@ For a gust, use one XYZ vector per frame including frame zero, as in [gust.json]
 
 ## Solver settings
 
-NeDO.cpp chooses contact settings from the input geometry. The base settings follow [NeDO](https://github.com/zhojyu/nedo/blob/main/config.yaml). With any stitches or more than one visible cloth layer, the solver uses settings from the [two-layer example](https://github.com/zhojyu/nedo/blob/main/examples/configs/two-layers.yaml). This selection rule is specific to NeDO.cpp. Animated surfaces do not count as garments.
+Run `nedo --parameters INPUT` for the effective JSON settings without starting a GPU. The [full parameter table](README.md#contact-and-solver-settings) lists the top-level overrides, ranges and upstream names. They work for both formats. Each override changes only the specified field.
+
+By default NeDO.cpp chooses contact settings from the input geometry. The base settings follow [NeDO](https://github.com/zhojyu/nedo/blob/main/config.yaml). With any stitches or more than one visible cloth layer, the solver uses settings from the [two-layer example](https://github.com/zhojyu/nedo/blob/main/examples/configs/two-layers.yaml). This selection rule is specific to NeDO.cpp. Animated surfaces do not count as garments.
 
 | Scene | Cloth query radius | Contact exclusion rings | Body contact stiffness |
 | --- | ---: | ---: | ---: |
 | Single unstitched cloth | 20 mm | 2 | 1000 |
 | Layered or stitched cloth | 8 mm | 1 | 2000 |
 
-If a supplied contact radius reaches 8 mm, the query radius stays at 20 mm. One ring excludes directly incident faces and edges, including connections across stitches. Two rings also exclude immediate neighbors. Cloth contact stiffness is 1000 in both cases. Read `queryRadius` in metres, `filterRings` and `bodyContactStiffness` in the bake report. Explicit frame timing and iteration counts remain in effect. At 30 Hz the default 10 substeps give a 1/300 s integration step.
+If either contact radius reaches 8 mm, the default query radius stays at 20 mm. Set `queryRadius` explicitly above both contact radii to change it. One ring excludes directly incident faces and edges, including connections across stitches. Two rings also exclude immediate neighbors. Cloth contact stiffness defaults to 1000 in both cases. Read `queryRadius` in metres, `filterRings` and `bodyContactStiffness` in the bake report. Explicit frame timing and iteration counts remain in effect. At 30 Hz the default 10 substeps give a 1/300 s integration step.
 
 These top-level options also work in [binary packets](FORMAT.md).
 

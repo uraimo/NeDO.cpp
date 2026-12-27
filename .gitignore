@@ -19,6 +19,7 @@
 # Generated scene, simulation and benchmark files
 /swatch/
 /trial/
+/benchmarks/local/
 /summary.json
 /rollout/
 /cache/

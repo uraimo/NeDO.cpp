@@ -23,7 +23,8 @@ The position track has 61 × 825 × 3 floats. Its last byte is at offset 603899,
 
 | Key | Meaning |
 | --- | --- |
-| `frames` | 2–10,000 frames at 30 Hz, including the initial pose |
+| `frames` | 2–10,000 frames, including the initial pose |
+| `fps` | Optional rate in Hz from 1 to 1000, default 30 |
 | `substeps`, `iterations` | 1–100 substeps per frame and 1–100 solver iterations per substep |
 | `down` | One gravity vector per frame in m/s², e.g. `[0, -9.81, 0]` |
 | `layers` | Ordered array of unique layer names. Each name also identifies a top-level layer object |
@@ -39,6 +40,10 @@ The position track has 61 × 825 × 3 floats. Its last byte is at offset 603899,
 | `radii` | Optional body and cloth contact radii in metres. Default `[0.002, 0.002]` |
 | `bytes` | Optional expected size of the output position stream in bytes |
 
+The [contact and solver settings](README.md#contact-and-solver-settings) also work directly in `walk.json`. Use `nedo --parameters DIRECTORY` to check the resolved defaults. The output matches `parameters` in the bake report.
+
+On `body` and every named auxiliary triangle obstacle, set `friction` (nonnegative, default 1) and `queryDistance` in metres (at least the body radius, default 0.05 for the body or 0.045 for auxiliaries). Contact friction uses the smaller coefficient of the two surfaces.
+
 The [collision filter fields](SCENES.md#collision-filtering) `collisionGroup` and `collisionMask` are optional inline integers on layer objects, `body`, named auxiliary meshes and individual entries in `colliders`. Hidden interlinings remain excluded from contacts with other objects. The shorthand `seat` uses the default filter. Use an explicit cylinder for a custom filter. All additions live in `walk.json`. The layout of `walk.bin` is unchanged.
 
 ### Layer fields
@@ -46,6 +51,7 @@ The [collision filter fields](SCENES.md#collision-filtering) `collisionGroup` an
 - `pos` points to a frame-major track of XYZ positions in metres, with a constant vertex count. Frame zero initializes the mesh. Later positions drive pins and spring targets. Free vertices follow the simulation.
 - `tri` points to triples of vertex indices. Use a manifold triangle mesh without degenerate faces or isolated vertices.
 - `rest` optionally points to one XYZ position per vertex. It defaults to frame zero.
+- `selfContact` enables collisions within the layer and defaults to true.
 - `pins` is an inline array of vertex indices. Use `[]` for free cloth.
 - `stitches` optionally lists `[vertex, edgeStart, edgeEnd, fraction]` rows. The fraction lies in [0, 1]. Set the layer's `stiffness` for these stitches.
 - `stays` optionally lists `[vertex, stiffness, damping, limit]` rows.

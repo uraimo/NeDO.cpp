@@ -2,7 +2,6 @@
 
 **Bake cloth motion from the terminal with C++20 and Dawn.** Simulate a garment, inspect contact and strain, and export an animation for the original NeDO renderers or Blender.
 
-[Original NeDO](https://github.com/zhojyu/nedo) · [NeDO Web Sim](https://github.com/scottstts/NeDO-Web-Sim) · [Dawn](https://dawn.googlesource.com/dawn/) · [JSON scenes](SCENES.md) · [Binary packets](FORMAT.md) · [Apache 2.0](LICENSE)
 
 ![Three frames of the simulated swatch swinging down from two fixed corners](swatch.svg)
 
@@ -10,29 +9,37 @@
 
 [Neural Deformable Optimizer (NeDO)](https://github.com/zhojyu/nedo) uses a learned optimizer in a physics simulation. The mesh, material, gravity and contacts determine the forces. A small neural network helps update the vertex positions over successive solver iterations. Changing the checkpoint can change how a fold settles, even with identical inputs.
 
-This independent port uses GPU kernels adapted from [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0). C++ handles mesh preparation, collision geometry, GPU dispatch and file I/O. Dawn runs the WGSL compute shaders via Metal or Vulkan. Both models and the shaders are embedded in one native executable. Running it requires no browser, JavaScript, WebAssembly, Python, CUDA or separate model download.
+This independent port uses GPU kernels adapted from [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0) but introduces substantial changes to replicate more closely the behavior of the original NeDO paper. C++ handles mesh preparation, collision geometry, GPU dispatch and file I/O. Dawn runs the WGSL compute shaders via Metal or Vulkan. Both models and the shaders are embedded in one native executable. Running it requires no browser, JavaScript, WebAssembly, Python, CUDA or separate model download.
 
-## Changes in 0.6.0
+## Running a job
 
-- Cloth triangles now respond to small [analytic obstacles](SCENES.md#analytic-colliders) between vertices. This runs automatically for spheres, capsules, boxes and cylinders. Recheck bakes that use these shapes, including packed scenes with a tracked seat.
-- Set [collision groups and masks](SCENES.md#collision-filtering) per mesh or obstacle. Omit both fields to keep all existing contacts.
-- Apply [external forces](SCENES.md#external-forces) to a whole mesh or selected vertices. The [gust example](examples/gust.json) lifts two corners of a pinned flag for a few frames.
-- Both checkpoints now include FP32 weights. Dawn automatically uses FP32 when the adapter lacks `shader-f16`. Use `--fp32` to try it on any supported GPU.
+Version **0.7.0** exposes the existing solver settings in JSON. Omitting them keeps 0.6.0 defaults, including friction against a moving surface. Use the same input, executable, adapter, precision and checkpoint when testing repeatability.
+
+| Goal | Command or input |
+| --- | --- |
+| Check the installation | `nedo --help`, `nedo --self-test` for CPU checks, `nedo --probe` for GPU availability |
+| Make a sample | `nedo --write-example INPUT` creates an editable packet. `nedo --example OUTPUT` bakes the same swatch directly |
+| Check a scene without a GPU | `nedo --validate INPUT` prints counts. `nedo --parameters INPUT` prints resolved settings as JSON |
+| Bake motion | `nedo INPUT OUTPUT [--checkpoint 05\|08] [--fp32] [--no-determinism]` |
+| Check motion and contacts | `nedo --analyze INPUT OUTPUT [--per-frame]` measures strain, jitter, crossings and penetration |
+| Quantify changes | `nedo --compare OUTPUT_A OUTPUT_B [--per-frame]` reports 3D vertex distances in millimetres |
+| Export | `nedo --export INPUT OUTPUT NEW_DIRECTORY` writes an upstream rollout. Append `--format obj` or `--format pc2` for mesh playback |
+| Test a later build | [Save and replay a benchmark](#save-and-replay-a-benchmark) with frozen inputs and a full reference bake |
+
+Use `./build/nedo` for an uninstalled build. **INPUT** is a single `nedo.scene/1` JSON file or the directory holding `walk.json` and `walk.bin`. It can also be `--example` for parameters, analysis and export. Supply triangulated meshes with stable vertex order. NeDO.cpp does not rig characters, generate sewing patterns, import arbitrary OBJ/FBX files or render video.
+
+After the [build](#build), this complete job exercises a yielding body, an attached cloth patch, collision checks and export. Use new output directory names on each run.
 
 ```sh
-./build/nedo examples/gust.json gust
-./build/nedo examples/gust.json gust-full --fp32
-./build/nedo --compare gust gust-full
-./build/nedo --analyze examples/gust.json gust
+./build/nedo --parameters examples/sleeve.json
+./build/nedo examples/sleeve.json sleeve-run --checkpoint 05 > sleeve-summary.json
+./build/nedo --analyze examples/sleeve.json sleeve-run --per-frame > sleeve-quality.json
+./build/nedo --export examples/sleeve.json sleeve-run sleeve-cache --format pc2
 ```
 
-### Solver defaults since 0.5.0
+**Automation.** Check the exit code before reading files. Success is 0. A failed analysis or comparison limit returns 3 and still writes JSON. Other nonzero codes indicate errors. GPU progress goes to stderr. Keep the input with the bake. For provenance read `version`, `adapter`, `checkpoint`, `sha` (weight digest), `precision`, `deterministic`, `seconds` and `parameters` from `web-dat.json`. The parameters report summarizes the resolved simulation settings. It omits geometry and individual constraint and motion tracks.
 
-NeDO.cpp follows [NeDO’s base settings](https://github.com/zhojyu/nedo/blob/main/config.yaml) and [prediction and update rules](https://github.com/zhojyu/nedo/blob/main/nedo/solver/solver.py) more closely. It uses global neural scaling by default, up to eight projection passes and a limit on the scale carried into the next iteration. For stitched or layered garments, NeDO.cpp selects contact settings from the [two-layer example](https://github.com/zhojyu/nedo/blob/main/examples/configs/two-layers.yaml). See [solver settings](SCENES.md#solver-settings) for the selection rule. For prescribed triangle obstacles, the solver builds contact planes once per substep and includes motion of the closest triangle in friction. Closed obstacles use ray parity for the inside test with a local normal fallback.
-
-**Recheck approved animations when upgrading.** Existing JSON scenes and packed inputs still load. Explicit material, timing, radii and scale settings take precedence. Defaults and contact calculations have changed, so motion can change. Keep the original position stream for exact playback. The native implementation uses Dawn and deterministic reductions by default. It does not guarantee numerical parity with the Python/CUDA solver.
-
-In scripts, omit the old `--deterministic` switch and replace `--no-deterministic` with `--no-determinism`. This is the only switch for accumulation mode.
+[Input and parameter reference](#input-and-parameter-reference) · [Check cloth quality](#check-cloth-quality) · [Compare animations](#compare-animations) · [Export](#export-animation) · [Troubleshooting](#scope-and-troubleshooting)
 
 ## Build
 
@@ -88,7 +95,7 @@ For a useful baseline, run the **same** checkpoint twice into different director
 
 ### Inference precision
 
-By default, the encoder and graph update use FP16 when available. `--fp32` uses the full-precision weights and FP32 arithmetic throughout inference. This doubles the storage for the network’s intermediate vertex features and can change both runtime and folds. The physics kernels and saved positions use FP32 in both cases. Read `precision` (`f16` or `f32`) and `sha` in `web-dat.json` to confirm which weights ran. If both runs selected FP32, the two gust commands above use the same settings.
+By default, the encoder and graph update use FP16 when available. `--fp32` uses the full-precision weights and FP32 arithmetic throughout inference. This doubles the storage for the network’s intermediate vertex features and can change both runtime and folds. The physics kernels and saved positions use FP32 in both cases. Read `precision` (`f16` or `f32`) and `sha` in `web-dat.json` to confirm which weights ran. If the adapter only supports FP32, adding `--fp32` leaves inference unchanged.
 
 Precision and accumulation are independent. For instance, `nedo --example full --checkpoint 08 --fp32 --no-determinism` selects the December 8 FP32 weights with floating-point accumulation.
 
@@ -134,6 +141,23 @@ cmake -DINPUT=examples/sleeve.json -DOUTPUT=trial -P benchmark.cmake
 
 Replace `examples/sleeve.json` with a scene file or a packet directory. Optional settings include `-DCHECKPOINT=08` and `-DNEDO=/path/to/nedo`. The script runs floating-point accumulation first and last, with two deterministic bakes in between. It retains all four bakes and writes timings, stream hashes and pairwise distances to `trial/comparison.json`. It returns an error if the two deterministic streams differ. Compare the distances between modes with the variation between the two `floating` runs. Check `peak` to locate the largest difference for visual inspection.
 
+### Save and replay a benchmark
+
+Use [regression.cmake](regression.cmake) to keep a fixed input and reference positions across versions. Run from the repository root. The first command saves a reference from the current build. After changing or rebuilding the executable, run the second with a new output name.
+
+```sh
+cmake -DINPUT=examples/sleeve.json -DOUTPUT=benchmarks/local/sleeve-base -P regression.cmake
+cmake -DBASELINE=benchmarks/local/sleeve-base -DOUTPUT=benchmarks/local/sleeve-next -P regression.cmake
+```
+
+Omit `INPUT` to freeze the generated swatch or pass a packet directory for a full walk. Capture uses deterministic mode, checkpoint `05` and automatic precision. Set `-DCHECKPOINT=08` or `-DFP32=ON` at capture time. Replay checks input and position hashes, uses the saved scene and requests the same checkpoint and precision. Choose a candidate executable with `-DNEDO=/path/to/nedo`. Read warnings about changes in GPU, weights or precision before attributing differences to code.
+
+Each directory contains a private copy of the input, a complete `bake/` and `report.json`. Keep the whole directory. `benchmarks/local/` is ignored by Git. Back up important references separately.
+
+- Compare `run.seconds` with `baseline.run.seconds` on the same idle GPU. These are single samples. Repeat with fresh output directories for timing claims.
+- Inspect `identical`, `comparison.rmsMM`, `comparison.maxMM`, `comparison.peak`, per-layer distances and counts above 10, 50 and 100 mm. Compare `quality` with `baseline.quality` for crossings, penetration, strain and jitter. A different fold can be physically valid.
+- Add `-DEXACT=ON` to make any change in the position stream fail after saving the report. Use this for unchanged physics on the same hardware. For intentional solver changes, review the metrics and save a new baseline only after accepting the result.
+
 ## Bake your own animation
 
 Start with a [single JSON scene](SCENES.md). In [sleeve.json](examples/sleeve.json), two cloth vertices follow a moving, deformable surface. In [contacts.json](examples/contacts.json), five separate cloth patches fall onto five different shapes.
@@ -158,6 +182,116 @@ Existing [`walk.json` and `walk.bin` packets](FORMAT.md) still work. Pass the di
 | `web-dat.json` | Layer names and counts, adapter, checkpoint date and digest, timings and diagnostics |
 
 `seconds` measures the simulation loop including per-frame GPU readback. `setup` measures device and compute initialization. Input parsing, topology preparation and output writes are outside both timers. `firstFrame` is included in `seconds`. A contact overflow or nonfinite simulation result fails the command.
+
+## Input and parameter reference
+
+Set physical values in the input JSON. There is no separate command-line override or YAML loader. Omit a setting to use its default. Unknown metadata can be ignored, so check the spelling and inspect `--parameters` before an expensive run. That command validates the input, resolves defaults and prints the same object saved under `parameters` by a bake. Keep the original scene for editing.
+
+### A complete cloth scene
+
+Save this as `cloth.json` and run `./build/nedo cloth.json cloth-run`. Positions use metres, Y points up by default and indices start at zero. Two pinned corners support a 10 cm square. The plane lies 8 cm below the initial cloth.
+
+```json
+{
+  "format": "nedo.scene/1",
+  "frames": 31,
+  "meshes": [{
+    "name": "cloth", "type": "cloth",
+    "positions": [[0,0.08,0],[0.1,0.08,0],[0,0.08,0.1],[0.1,0.08,0.1]],
+    "triangles": [[0,2,1],[1,2,3]],
+    "pins": [0,1],
+    "material": {"friction": 0.5, "clothFriction": 0.38, "edgeKe": 0.001}
+  }],
+  "colliders": [{"type":"plane","normal":[0,1,0],"friction":0.3}]
+}
+```
+
+Each `meshes` entry needs a unique `name`, a `type`, XYZ `positions` for frame zero and local index triples in `triangles`. Use a consistent winding with no isolated vertices or degenerate faces. Optional `targets` supplies one complete position array per **subsequent** frame, exactly `frames - 1` entries. Omit it for stationary targets. Free vertices still respond to physics.
+
+### Timing and material
+
+| Top-level field | Default and accepted values | Upstream relationship |
+| --- | --- | --- |
+| `frames` | Required integer 2–10000, including frame zero | Duration is `(frames - 1) / fps` seconds |
+| `fps`, `substeps` | 30 Hz (1–1000), 10 substeps per interval (integer 1–100) | `physics.dt = 1 / (fps × substeps)`. The defaults give 1/300 s |
+| `iterations` | 30 learned updates per substep (integer 1–100) | `solver.iterations` |
+| `gravity` | `[0,-9.81,0]` m/s², one XYZ vector or one per frame including frame zero | Extends scalar `physics.gravity` to a vector track |
+| `bodyRadius`, `clothRadius` | 0.002 m each, positive and smaller than `queryRadius` | `physics.body_contact_radius`, `physics.cloth_contact_radius` |
+
+For each cloth mesh, put the following keys in `material`. The index column also gives the zero-based order of material values in a binary packet. Use finite numbers, positive density and nonnegative coefficients.
+
+| Index | Field | Scene default | Effect | Upstream field |
+| ---: | --- | ---: | --- | --- |
+| 0 | `density` | 0.2 | Surface mass in kg/m² | `material.density` |
+| 1 | `triKe` | 10 | In-plane shear and stretch stiffness in N/m | `material.tri_ke` |
+| 2 | `triKa` | 20 | Resistance to area change in N/m | `material.tri_ka` |
+| 3 | `edgeKe` | 0.001 | Bending stiffness. Increase to resist tight folds | `material.edge_ke` |
+| 4 | `friction` | 0.6 | Grip against bodies and obstacles | `material.friction` |
+| 5 | `strainDamping` | 0 | Resists rapid in-plane deformation, in seconds | Port extension |
+| 6 | `clothFriction` | follows `friction` | Grip within cloth and between cloth layers | `material.cloth_friction` |
+| 7 | `dampingRate` | 0 | Velocity damping in inverse seconds | `physics.damping_rate`, per mesh here |
+
+**For a garment that catches on a walking leg**, inspect the cloth and obstacle `friction` values. NeDO.cpp uses the smaller coefficient. If the garment is 0.5 and the body is 1, the effective value is 0.5. Setting the body to 0.24 caps friction for every garment touching it. To change only the skirt, edit its material instead. Specify `clothFriction` explicitly to keep cloth-to-cloth grip fixed. Friction includes movement of the triangle under the cloth, as in [upstream body contact](https://github.com/zhojyu/nedo/blob/c9134bfb432291fb196ecbac6e19c8f402718c62/nedo/energy/kernels.py#L93-L113). A lower coefficient lets the fabric slip more. It does not change how surface motion is measured.
+
+### Contact and solver settings
+
+Place these keys beside `frames` in either input format. The upstream columns refer to the original [configuration classes](https://github.com/zhojyu/nedo/blob/c9134bfb432291fb196ecbac6e19c8f402718c62/nedo/config.py), [base configuration](https://github.com/zhojyu/nedo/blob/c9134bfb432291fb196ecbac6e19c8f402718c62/config.yaml) and [two-layer example](https://github.com/zhojyu/nedo/blob/c9134bfb432291fb196ecbac6e19c8f402718c62/examples/configs/two-layers.yaml). Names here use camel case. The Python configuration uses snake case.
+
+NeDO.cpp selects the **layered defaults** for any stitches or more than one visible cloth mesh. Animated bodies do not count as garments. Each explicit setting overrides only its own default.
+
+| Field | Default | What to set and why | Upstream key |
+| --- | --- | --- | --- |
+| `bodyContactStiffness` | 1000, layered 2000 | Nonnegative. Strength of the normal response to bodies and obstacles | `physics.body_contact_stiffness` |
+| `clothContactStiffness` | 1000 | Nonnegative. Strength of contact within and between cloth layers | `physics.cloth_contact_stiffness` |
+| `frictionEps` | 0.01 | Positive smoothing speed in m/s. Friction transitions to full sliding over `frictionEps × dt` metres | `physics.friction_eps` |
+| `queryRadius` | 0.020 m, layered 0.008 m if both radii are below 0.008 m | Must exceed both contact radii. Wider searches find more candidate pairs and increase work | `solver.query_radius` |
+| `filterRings` | 2, layered 1 | 1 excludes incident faces and edges including seams. 2 also excludes direct neighbours | `solver.filter_rings` |
+| `edgeEps` | 0.00001 | Nonnegative squared length threshold in m² for treating very short edges as points | `solver.edge_eps` |
+| `datGamma` | 0.85 | Strictly between 0 and 1. Smaller values shorten allowed motion during collision projection. The displacement budget is `0.5 × datGamma × queryRadius` | `solver.dat_gamma` |
+| `reuseContacts` | true | Set false to refresh candidate pairs at every substep. The default refreshes when needed. Moving triangle surfaces are sampled every substep either way | `solver.reuse_contacts` |
+| `vtBufferSize`, `eeBufferSize` | 262144, 655360 | Maximum vertex–triangle and edge–edge pairs, respectively. Integers 1–4194240 each. Increase the named capacity on overflow. These limits allocate storage for pairs | `solver.vt_buffer_size`, `solver.ee_buffer_size` with native capacity limits |
+| `initialization` | `adaptive` | Prediction mode. Also accepts `inertial` or `gravity` | `solver.initialization` |
+| `scaleScope` | `global` | One neural scaling group for the scene. `component` groups triangle-connected vertices. `layer` gives each mesh its own group | `solver.scale_scope`, with `layer` added here |
+| `collisionBackend` | `direct` | Compute bounds on demand. `cached` stores shared bounds and refits triangle hierarchies. Benchmark both for large meshes | Native choices. Upstream CUDA backend names are unsupported |
+
+The solver always uses collision projection (DAT), with up to eight prediction passes. Zero contact stiffness removes that penalty force. Projection and collision filtering are separate. Use masks to exclude an object. CUDA graphs, CUDA memory reserves, training parameters and network architecture are outside the native solver. The checkpoint fixes the network. Dawn selects Metal or Vulkan. No device tuning is required.
+
+### Meshes, constraints and loads
+
+| Goal | JSON fields |
+| --- | --- |
+| Simulate fabric | Mesh `type: "cloth"`. Optional `rest` defaults to `positions`, `velocities` defaults to zero XYZ m/s per vertex, `preserveRestCurvature` defaults to false. Set it true to preserve rest bending angles |
+| Lock points or sew a seam | `pins` lists indices following their exact targets. `stitches` rows are `[vertex,edgeStart,edgeEnd,fraction,stiffness]` on the same mesh. Fraction 0 to 1 selects a point along the edge |
+| Pull toward a moving target | `stays` rows are `[vertex,stiffness,damping,maxForce]`. A zero cap means unlimited force |
+| Prescribe an obstacle | Mesh `type: "trimesh"` follows the supplied poses exactly. `friction` defaults to 1, `queryDistance` to 0.05 m, at least `bodyRadius`. The solver measures skin displacement at the closest triangle point each substep |
+| Let the body yield | Mesh `type: "animated"` follows pose changes and responds to contact, with no free fall. `targetStiffness` defaults to 100. Optional `vertexStiffnessScale` supplies one nonnegative multiplier per vertex. `regularization` accepts `membrane` (default), `laplacian` or `none`. `membraneStiffness` defaults to 800, `friction` to 0.5. Pins still apply |
+| Attach fabric to a simulated surface | Top-level `attachments` entries specify `mesh`, `vertex`, `surface`, `face`, three nonnegative `barycentric` weights summing to one and `stiffness`. Optional `offset` is XYZ in the face basis (edge, bitangent, normal). `damping` and `maxForce` default to zero. Use positive stiffness or damping. See [sleeve](examples/sleeve.json) |
+| Apply a load | Top-level `externalForces` entries specify `mesh`, optional distinct `vertices` (default all), and `force` in world-space newtons **per vertex**. Use one XYZ vector or one per frame. Loads add together. See [gust](examples/gust.json) |
+| Filter contact | On a mesh or collider, `collisionGroup` and `collisionMask` are integer bitsets 0–65535, both default 65535. Each object’s mask must accept the other's group. `selfContact` independently defaults to true for cloth and false for animated bodies |
+
+Top-level `colliders` accepts analytic shapes with optional `friction` (default 0.3). Choose `type` and supply the following geometry. Dimensions are positive. Centres, endpoints, rotations and offsets accept one value or a track with **all frames including frame zero**.
+
+| Type | Geometry |
+| --- | --- |
+| `plane` | Fixed `normal` with signed `offset` along the normalized normal, default 0 |
+| `sphere` | `center`, `radius` |
+| `capsule` | Distinct endpoints `a`, `b` and `radius` |
+| `box` | `center`, XYZ `halfExtents`, optional XYZW quaternion `rotation` |
+| `cylinder` | `center`, `radius`, `halfHeight`, optional XYZW quaternion `rotation`. Local axis Y |
+
+See [contacts](examples/contacts.json) for all five. For fast motion or small obstacles, increase substeps or refine the mesh and check for penetration. The native port adds per-mesh controls, tracked loads, filtering and analytic shapes. Support here does not imply the original Python CLI accepts the same scene fields.
+
+### Existing binary packets
+
+Pass the directory as INPUT. Edit `walk.json` in a copy. Material or contact changes require no edits to `walk.bin`. These differences matter when adapting a scene.
+
+- Supply `frames`, `substeps`, `iterations`, `down` (gravity vector per frame), ordered `layers` names and a `material` object keyed by layer name. Optional `fps` defaults to 30. Use `radii: [bodyRadius,clothRadius]` in metres. The contact and solver table applies unchanged.
+- Each layer has a top-level object with packed `pos`, `tri`, optional `rest`, and inline `pins` (empty array for free cloth). Packed fields are `[byteOffset,scalarCount]`, aligned to four bytes. Store little-endian float32 XYZ positions for every frame in order, one rest pose, and uint32 local triangle indices. Set `curved` to the names of layers preserving rest curvature.
+- Set `material.<layer>` to an array in the order above. Entries 0–4 are required. Index 5 defaults to zero, 6 to index 4. Global `damping` (default 0) supplies velocity damping. With `full.structured` or `full.knit` true, supply all eight values and index 7 controls damping per layer.
+- Put prescribed triangle tracks under `body` and the names listed in `full.aux`, with packed `pos` and `tri`. Each accepts `friction` (1) and `queryDistance` (0.05 m for the body, 0.045 m for auxiliaries). Set `selfContact` on each cloth layer. Masks, stays, loads, attachments and analytic colliders work as above. Optional `seat` supplies a cylinder centre per frame with radius 0.152, half-height 0.030 and friction 0.29.
+- Packet `stitches` rows omit stiffness. Set one `stiffness` per layer. For a hidden reinforcement use `interlining: [density,triKe,triKa,edgeKe,strainDamping,stiffness]`, packed `inlayHost` vertex indices and `inlayTri` triangles. Optional `bytes` is the expected output stream length.
+
+**Size limits.** At most 32 simulated meshes including linings, 16 prescribed triangle meshes and 128 analytic colliders. Each cloth layer allows 16384 vertices. Total simulated vertices after rounding each layer up to multiples of 64 must fit 131072, with at most 250000 faces and 400000 edges. Limit the position stream to 96000000 bytes (`12 × frames × visible vertices`). Scene JSON can be 128 MiB. Packet JSON can be 8 MiB with a 1 GiB binary. [Scene examples](SCENES.md) and [packet layout](FORMAT.md) include further details.
 
 ## Inspect a bake
 
@@ -191,6 +325,8 @@ These checks cover visible meshes at saved poses. They can miss coplanar overlap
 ./build/nedo --compare run-05 run-08 --threshold-mm 10 --threshold-mm 50 --per-frame > delta.json
 ./build/nedo --compare take-a take-b --max-mm 0 --rms-mm 0
 ```
+
+Both bakes need matching frames, sample rate, layers, vertex order, starting positions, substeps and iterations. When both supply `inputs`, `counts`, `material` or `full` metadata, those must also agree. For different materials or time steps, analyze each bake with its own input and compare the measurements.
 
 The summary includes statistics per layer. Each `--threshold-mm` counts vertex samples and distinct frames strictly above that distance. Use `--max-mm` or `--rms-mm` for pass/fail limits. Frame and vertex indices start at zero. The report skips the shared initial frame. Older multi-layer bakes need layer counts in at least one report for per-layer statistics.
 

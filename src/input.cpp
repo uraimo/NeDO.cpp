@@ -123,11 +123,9 @@ void mesh(Scene &s, const Json &o, Json &meta, size_t &total) {
   if (rigid) {
     check(s.colliders.size() < 16, "Too many triangle colliders");
     auto &c = s.colliders.emplace_back();
-    c.filter = collisionFilter(o);
+    readCollider(c, name, o, s.bodyRadius);
     c.pose = std::move(t);
     c.mesh.triangles = std::move(tri);
-    c.friction = scalar(o.value("friction", 1.f));
-    c.queryDistance = scalar(o.value("queryDistance", .05f), s.bodyRadius);
     return;
   }
   U id = s.cloth.size();
@@ -267,7 +265,59 @@ double Primitive::pack(U frame, U sub, U steps, Words &out) const {
   return std::max({distance(a, prevA), distance(b, prevB), arc});
 }
 
+void readCollider(Collider &c, const string &name, const Json &o, float radius) {
+  c.name = name;
+  c.filter = collisionFilter(o);
+  if (o.contains("friction"))
+    c.friction = scalar(o.at("friction"));
+  if (o.contains("queryDistance"))
+    c.queryDistance = scalar(o.at("queryDistance"));
+  check(c.queryDistance >= radius, "queryDistance must be at least bodyRadius");
+}
+
 void readOptions(Scene &s, const Json &j) {
+  s.fps = scalar(j.value("fps", Json(s.fps)), 1);
+  check(s.fps <= 1000, "Invalid fps");
+  if (j.contains("queryRadius")) {
+    const auto &v = j.at("queryRadius");
+    check(v.is_number() && std::isfinite(v.get<float>()) &&
+              v.get<float>() > std::max(s.clothRadius, s.bodyRadius),
+          "queryRadius must exceed both contact radii");
+    s.queryOverride = v.get<double>();
+  }
+  if (j.contains("filterRings")) {
+    auto &v = j.at("filterRings");
+    check(v.is_number_integer() && (v == 1 || v == 2), "filterRings must be 1 or 2");
+    s.ringsOverride = v.get<U>();
+  }
+  if (j.contains("bodyContactStiffness"))
+    s.bodyStiffnessOverride = scalar(j.at("bodyContactStiffness"));
+  if (j.contains("clothContactStiffness"))
+    s.clothStiffness = scalar(j.at("clothContactStiffness"));
+  if (j.contains("edgeEps"))
+    s.edgeEps = scalar(j.at("edgeEps"));
+  if (j.contains("frictionEps")) {
+    auto &v = j.at("frictionEps");
+    check(v.is_number() && std::isfinite(v.get<float>()) && v.get<float>() > 0,
+          "frictionEps must be positive");
+    s.frictionEps = v.get<double>();
+  }
+  if (j.contains("datGamma")) {
+    auto &v = j.at("datGamma");
+    check(v.is_number() && v.get<float>() > 0 && v.get<float>() < 1,
+          "datGamma must be between 0 and 1, exclusive");
+    s.datGamma = v.get<double>();
+  }
+  s.reuseContacts = j.value("reuseContacts", s.reuseContacts);
+  // One indirect dispatch uses 64 threads per group and at most 65535 groups.
+  auto capacity = [&](const char *key, U fallback) {
+    auto v = j.value(key, Json(fallback));
+    if (!v.is_number_integer() || v < 1 || v > 65535 * 64)
+      throw std::runtime_error(string(key) + " must be an integer from 1 to 4194240");
+    return v.get<U>();
+  };
+  s.vtBufferSize = capacity("vtBufferSize", s.vtBufferSize);
+  s.eeBufferSize = capacity("eeBufferSize", s.eeBufferSize);
   s.scaleScope = j.value("scaleScope", s.scaleScope);
   check(s.scaleScope == "component" || s.scaleScope == "layer" || s.scaleScope == "global",
         "Unknown scaleScope");
@@ -358,13 +408,11 @@ Scene loadScene(const fs::path &path, Json &metadata) {
   s.steps = integer(j.value("substeps", Json(10)), 101);
   s.iterations = integer(j.value("iterations", Json(30)), 101);
   check(s.frames >= 2 && s.steps && s.iterations, "Invalid frames or solver settings");
-  s.fps = scalar(j.value("fps", 30.f), 1);
-  check(s.fps <= 1000, "Invalid fps");
   s.gravity = track<3>(j.value("gravity", Json{0, -9.81, 0}), s.frames);
   s.bodyRadius = scalar(j.value("bodyRadius", s.bodyRadius), 1.e-8f);
   s.clothRadius = scalar(j.value("clothRadius", s.clothRadius), 1.e-8f);
-  check(std::max(s.clothRadius, s.bodyRadius) < .020f,
-        "Radii must be below the 20 mm query radius");
+  check(j.contains("queryRadius") || std::max(s.clothRadius, s.bodyRadius) < .020f,
+        "Set a larger queryRadius for contact radii of 20 mm or more");
   size_t bytes = 0;
   std::set<string> names;
   check(j.at("meshes").is_array(), "Expected a meshes array");

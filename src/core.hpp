@@ -9,6 +9,7 @@
 #include <iostream>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -40,6 +41,7 @@ struct Track {
 };
 bool closedSurface(const Words &triangles);
 struct Collider {
+  string name;
   U filter = ~0u;
   Track pose;
   Mesh mesh;
@@ -91,6 +93,14 @@ struct Scene {
   U frames = 0, steps = 0, iterations = 0, verts = 0, faces = 0, edges = 0, hinges = 0, stride = 0;
   float bodyRadius = .002f, clothRadius = .002f;
   float fps = 30;
+  // Resolve geometry-dependent defaults after all layers and stitches are known.
+  std::optional<double> queryOverride;
+  std::optional<U> ringsOverride;
+  std::optional<float> bodyStiffnessOverride;
+  float clothStiffness = 1000, edgeEps = 1.e-5f;
+  double frictionEps = .01, datGamma = .85;
+  U vtBufferSize = 262144, eeBufferSize = 655360;
+  bool reuseContacts = true;
   string scaleScope = "global", initialization = "adaptive";
   U groups = 0;
   bool fp32 = false, deterministic = true, cachedBounds = false, animated = false;
@@ -114,10 +124,11 @@ struct Scene {
                                               [](auto &l) { return !l.animated && !l.lining; }) > 1;
   }
   double queryRadius() const {
-    return layered() && std::max(bodyRadius, clothRadius) < .008f ? .008 : .020;
+    const bool narrow = layered() && std::max(bodyRadius, clothRadius) < .008f;
+    return queryOverride.value_or(narrow ? .008 : .020);
   }
-  U filterRings() const { return layered() ? 1 : 2; }
-  float bodyStiffness() const { return layered() ? 2000.f : 1000.f; }
+  U filterRings() const { return ringsOverride.value_or(layered() ? 1 : 2); }
+  float bodyStiffness() const { return bodyStiffnessOverride.value_or(layered() ? 2000.f : 1000.f); }
   void topology();
   void weights(const unsigned char *);
 };
