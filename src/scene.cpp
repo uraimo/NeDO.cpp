@@ -71,17 +71,34 @@ void filter(Scene &s) {
       ve[v].push_back(i);
       edgeRoots[i].push_back(v);
     });
+  // NeDO's two-ring filter: include faces and edges incident to a direct
+  // neighbor as well as those sharing a stitched vertex. See collision/topology.py.
+  Rows near(s.verts);
+  if (s.filterRings() == 1) {
+    for (U i = 0; i < s.verts; ++i)
+      near[i].push_back(i);
+  } else {
+    for (auto &row : edgeRoots)
+      for (U v : row)
+        near[v].insert(near[v].end(), row.begin(), row.end());
+  }
+  for (auto &row : near) {
+    std::sort(row.begin(), row.end());
+    row.erase(std::unique(row.begin(), row.end()), row.end());
+  }
   for (U i = 0; i < s.verts; i++)
-    for (U t : vf[root(i)])
-      if (f[t * 4] != i && f[t * 4 + 1] != i && f[t * 4 + 2] != i)
-        vt[i].push_back(t);
+    for (U neighbor : near[root(i)])
+      for (U t : vf[neighbor])
+        if (f[t * 4] != i && f[t * 4 + 1] != i && f[t * 4 + 2] != i)
+          vt[i].push_back(t);
   for (U i = 0; i < s.edges; i++)
     for (U v : edgeRoots[i])
-      for (U j : ve[v]) {
-        U a = e[i * 2], c = e[i * 2 + 1], d = e[j * 2], g = e[j * 2 + 1];
-        if (a != d && a != g && c != d && c != g)
-          ee[i].push_back(j);
-      }
+      for (U neighbor : near[v])
+        for (U j : ve[neighbor]) {
+          U a = e[i * 2], c = e[i * 2 + 1], d = e[j * 2], g = e[j * 2 + 1];
+          if (a != d && a != g && c != d && c != g)
+            ee[i].push_back(j);
+        }
   csr(b, "vtFilter", vt);
   csr(b, "eeFilter", ee);
 }
@@ -312,4 +329,12 @@ void Scene::weights(const unsigned char *model) {
   U value = bits(std::log(double(scale)));
   for (size_t i = 0; i < groups; i++)
     add(buffers["groupState"], {value, value, value, bits(1)});
+}
+
+bool closedSurface(const Words &triangles) {
+  std::map<Edge, U> uses;
+  for (size_t t = 0; t < triangles.size(); t += 3)
+    for (int k = 0; k < 3; ++k)
+      ++uses[std::minmax(triangles[t + k], triangles[t + (k + 1) % 3])];
+  return std::all_of(uses.begin(), uses.end(), [](auto &kv) { return kv.second == 2; });
 }

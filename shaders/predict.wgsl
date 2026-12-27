@@ -66,9 +66,9 @@ fn predict_step(@builtin(global_invocation_id) gid: vec3<u32>) {
   } else if (params.initMode == 1u && params.gravityMag > 0.0) {
     let gHat = g / params.gravityMag;
     let dv = v - velPrev[i].xyz;
-    let aProj = dot(dv, gHat) * params.invDt;
-    let scale = clamp(aProj / params.gravityMag, 0.0, 1.0);
-    targetPos = inert + (scale * params.dt * params.dt) * g;
+    // NeDO's adaptive predictor, extended from negative Y to arbitrary gravity.
+    let travel = clamp(dot(dv, gHat) * params.dt, 0.0, params.gravityMag * (params.dt * params.dt));
+    targetPos = inert + travel * gHat;
   }
 
   if (params.datEnabled != 0u) {

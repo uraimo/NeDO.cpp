@@ -105,8 +105,8 @@ fn nn_scale_head(
     let prevVal = prev[c];
     let prevFinite = (prevVal == prevVal) && (abs(prevVal) < 1e30);
     let prevSafe = select(-9.0, prevVal, prevFinite);
-    let upperLogScale = clamp(params.maxLogScale, MIN_LOG_SCALE, MAX_LOG_SCALE);
-    smemOut[c] = clamp(prevSafe + ctrl, MIN_LOG_SCALE, upperLogScale);
+    // Apply the full proposed update. nnReduce clamps the next history.
+    smemOut[c] = clamp(prevSafe + ctrl, MIN_LOG_SCALE, MAX_LOG_SCALE);
   }
   workgroupBarrier();
 

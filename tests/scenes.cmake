@@ -17,7 +17,7 @@ function(expect_field dir key expected)
 endfunction()
 function(check_repeatable input name day)
   check_command(0 "${input}" "${tmp}/${name}-a" --checkpoint ${day})
-  check_command(0 "${input}" "${tmp}/${name}-b" --checkpoint ${day} --deterministic)
+  check_command(0 "${input}" "${tmp}/${name}-b" --checkpoint ${day})
   foreach(copy IN ITEMS a b)
     expect_field(${name}-${copy} deterministic ON)
     expect_field(${name}-${copy} checkpoint "2026-12-${day}")
@@ -41,12 +41,12 @@ file(READ "${example}/sleeve.json" sleeve)
 file(READ "${example}/contacts.json" contacts)
 check_command(0 --validate "${example}/sleeve.json")
 check_command(0 --validate "${example}/contacts.json")
-check_command(1 "${example}/contacts.json" "${tmp}/dup" --deterministic --deterministic)
-check_command(1 "${example}/contacts.json" "${tmp}/dup" --no-deterministic --no-deterministic)
-check_command(1 "${example}/contacts.json" "${tmp}/dup" --no-deterministic --deterministic)
-check_command(1 "${example}/contacts.json" "${tmp}/dup" --deterministic --no-deterministic)
+foreach(bad IN ITEMS "--deterministic" "--no-deterministic")
+  check_command(1 "${example}/contacts.json" "${tmp}/dup" "${bad}")
+endforeach()
+check_command(1 "${example}/contacts.json" "${tmp}/dup" --no-determinism --no-determinism)
 check_command(1 "${example}/contacts.json" "${tmp}/dup" --checkpoint 05 --checkpoint 08)
-check_command(1 "${example}/contacts.json" "${tmp}/dup" --deterministic --checkpoint)
+check_command(1 "${example}/contacts.json" "${tmp}/dup" --no-determinism --checkpoint)
 foreach(edit IN ITEMS "format;\"bogus\"" "meshes;0;targets;[]" "attachments;0;face;2"
     "attachments;0;barycentric;[1,1,1]" "attachments;0;damping;-1" "scaleScope;\"invalid\""
     "meshes;0;vertexStiffnessScale;[1]" "collisionBackend;\"unknown\"" "colliders;0;normal;[0,0,0]")
@@ -61,7 +61,25 @@ string(JSON packet SET "${packet}" seat "[${seat}[0.32,0.62,0.30]]")
 file(WRITE "${tmp}/legacy/walk.json" "${packet}")
 check_command(0 --validate "${tmp}/legacy")
 if(GPU)
-  # One 20 mm inertial step spans several 3.825 mm contact budgets. A
+  # Slide a triangle obstacle sideways without changing its plane. The cloth
+  # must move with it through barycentric contact friction.
+  file(WRITE "${tmp}/slide.json" [=[{
+    "format":"nedo.scene/1", "frames":2, "gravity":[0,0,0],
+    "meshes":[
+      {"name":"patch","type":"cloth","positions":[[0,0.001,0],[0,0.001,0.04],[0.04,0.001,0]],
+       "triangles":[[0,1,2]]},
+      {"name":"floor","type":"trimesh","positions":[[-1,0,-1],[-1,0,2],[2,0,-1]],
+       "targets":[[[-0.998,0,-1],[-0.998,0,2],[2.002,0,-1]]],"triangles":[[0,1,2]]}]
+  }]=])
+  check_command(0 "${tmp}/slide.json" "${tmp}/slide")
+  expect_field(slide filterRings 2)
+  expect_field(slide scaleScope global)
+  expect_field(slide substeps 10)
+  expect_field(slide iterations 30)
+  coordinate(slide 0 1 0.00001 0.01)
+  check_command(0 --analyze "${tmp}/slide.json" "${tmp}/slide")
+  check_command(1 --analyze "${tmp}/slide.json" "${tmp}/slide" --max-penetration-mm 0)
+  # One 20 mm inertial step spans several 8.5 mm contact budgets. A
   # single truncated prediction would stop far short of the target.
   file(WRITE "${tmp}/inertial.json" [=[{
     "format":"nedo.scene/1", "frames":2, "fps":50, "substeps":1, "iterations":1,
@@ -75,14 +93,14 @@ if(GPU)
   check_command(0 "${tmp}/legacy" "${tmp}/seat")
   expect_field(seat analyticColliders 1)
   expect_field(seat deterministic ON)
-  check_command(0 "${tmp}/legacy" "${tmp}/previous" --no-deterministic --checkpoint 05)
+  check_command(0 "${tmp}/legacy" "${tmp}/previous" --no-determinism --checkpoint 05)
   expect_field(previous deterministic OFF)
   expect_field(previous analyticColliders 1)
   check_command(0 "${example}/sleeve.json" "${tmp}/drape")
   expect_field(drape surfaceAttachments 2)
   expect_field(drape solverGroups 2)
   expect_field(drape deterministic ON)
-  check_command(0 "${example}/sleeve.json" "${tmp}/float" --checkpoint 08 --no-deterministic)
+  check_command(0 "${example}/sleeve.json" "${tmp}/float" --checkpoint 08 --no-determinism)
   expect_field(float deterministic OFF)
   expect_field(float checkpoint "2026-12-08")
   # The top corners follow the live surface with a 6 mm normal offset.
@@ -98,6 +116,8 @@ if(GPU)
     file(WRITE "${tmp}/${mode}.json" "${scene}")
     check_command(0 "${tmp}/${mode}.json" "${tmp}/${mode}")
     expect_field(${mode} solverGroups 5)
+    expect_field(${mode} filterRings 2)
+    expect_field(${mode} bodyContactStiffness 1000.0)
     expect_field(${mode} analyticColliders 5)
     # Patches 0-3 land on separate primitives. Patch 4 lands on the lower plane.
     foreach(i RANGE 0 3)

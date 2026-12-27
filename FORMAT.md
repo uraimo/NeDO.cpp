@@ -28,14 +28,14 @@ The position track has 61 × 825 × 3 floats. Its last byte is at offset 603899,
 | `down` | One gravity vector per frame in m/s², e.g. `[0, -9.81, 0]` |
 | `layers` | Ordered array of unique layer names. Each name also identifies a top-level layer object |
 | `material` | Object mapping each layer name to its material array |
-| `damping` | Optional global damping for ordinary layers, default 5.1. A layer named `tie` uses 3.45 |
+| `damping` | Optional global damping for ordinary layers, default 0 |
 | `curved` | Optional layer names whose bending rest angles come from the rest mesh |
 | `body` | Optional animated triangle collider with `pos` and `tri` fields |
 | `seat` | Optional array of one XYZ centre per frame, including frame zero. Drives a Y-axis cylinder with radius 0.152 m, half-height 0.030 m and friction 0.29 |
 | `colliders`, `attachments` | Optional [analytic obstacles and surface springs](SCENES.md#analytic-colliders). Attachments refer to visible layers by name |
-| `scaleScope`, `initialization`, `collisionBackend` | Optional [solver settings](SCENES.md#solver-settings). Packets default to `layer`, `adaptive` and `direct` |
+| `scaleScope`, `initialization`, `collisionBackend` | Optional [solver settings](SCENES.md#solver-settings). Packets default to `global`, `adaptive` and `direct` |
 | `full.aux` | Optional list of additional collider names. Each names a top-level object with `pos` and `tri` |
-| `radii` | Optional body and cloth contact radii in metres. Default `[0.0047, 0.0026]` |
+| `radii` | Optional body and cloth contact radii in metres. Default `[0.002, 0.002]` |
 | `bytes` | Optional expected size of the output position stream in bytes |
 
 ### Layer fields
@@ -52,7 +52,7 @@ The position track has 61 × 825 × 3 floats. Its last byte is at offset 603899,
 
 The swatch uses `[0.2, 54, 102, 0.00096, 0.48, 0.0041, 0.38, 1.96]`. In order, the entries are surface density, stretch coefficients μ and λ, bending stiffness, cross-body friction, strain damping, self-friction and velocity damping. Use positive density and finite nonnegative coefficients.
 
-Ordinary layers require the first five values. Strain damping defaults to zero and self-friction to 0.30. Velocity damping comes from the scene's `damping` field. Setting `full.structured` or `full.knit` to true makes all eight entries mandatory and enables per-layer velocity damping.
+Ordinary layers require the first five values. Strain damping defaults to zero and self-friction to the layer friction. Velocity damping comes from the scene's `damping` field. Setting `full.structured` or `full.knit` to true makes all eight entries mandatory and enables per-layer velocity damping.
 
 ## Limits and result layout
 

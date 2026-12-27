@@ -1,9 +1,9 @@
 #include "core.hpp"
-#include <webgpu/webgpu_cpp.h>
-#include <cstring>
-#include <thread>
-#include <mutex>
 #include <chrono>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <webgpu/webgpu_cpp.h>
 void checkGPU();
 namespace {
 using namespace wgpu;
@@ -83,7 +83,7 @@ string probe() {
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr U vt = 262144, ee = 655360, cells = 32768;
-constexpr double radius = .009, gammaDat = .85, limit = .5 * gammaDat * radius;
+constexpr double gammaDat = .85;
 struct Kernel {
   string name, module, signature;
   vector<string> resources;
@@ -104,7 +104,6 @@ struct Compute {
   Floats pins, targets;
   Words primitives;
   Words springs;
-  float speed = 0;
   explicit Compute(Scene &scene)
       : s(scene), n(s.verts), g(s.cloth.size()), f(s.faces), h(s.hinges), e(s.edges), grid(n / 64),
         invDt(s.steps * s.fps), pins(n * 4), targets(s.animated ? n * 4 : 0),
@@ -179,7 +178,6 @@ struct Compute {
         for (U i = 0; i < l.pose.count; i++) {
           auto v = l.velocities.data() + 3 * i;
           std::copy_n(v, 3, velocities.data() + 4 * (l.offset + i));
-          speed = std::max(speed, std::hypot(v[0], v[1], v[2]));
         }
       }
     upload("velCurr", velocities);
@@ -227,20 +225,29 @@ struct Compute {
     stage.size = n * 16 + 32 * s.steps;
     stage.usage = BufferUsage::CopyDst | BufferUsage::MapRead;
     staging = device.CreateBuffer(&stage);
+    double radius = s.queryRadius(), limit = .5 * gammaDat * radius;
     auto dt = bits(1. / invDt), friction = bits(.01 / invDt), body = bits(s.bodyRadius),
          cloth = bits(s.clothRadius), query = bits(radius), gamma = bits(gammaDat);
     for (size_t i = 0; i < s.colliders.size(); i++) {
       auto &m = s.colliders[i].mesh;
       auto key = "trimesh-" + std::to_string(i + 1) + "-";
+      allocate(key + "planes", n * 48);
+      allocate(key + "motion", s.colliders[i].pose.count * 12);
       allocate(key + "bvh", m.triangles.size() / 3 * 64);
       allocate(key + "verts", s.colliders[i].pose.count * 32);
       allocate(key + "tris", m.triangles.size() / 3 * 16);
-      uniform(key + "uniform", {0,    0,          0,        bits(s.colliders[i].friction),
-                                0,    0,          0,        bits(s.colliders[i].queryDistance),
-                                0,    0,          0,        bits(1),
-                                0,    0,          0,        bits(1),
-                                body, bits(2450), friction, n,
-                                ~0u,  0,          0,        0});
+      uniform(key + "uniform", {0,        0,
+                                0,        bits(s.colliders[i].friction),
+                                0,        0,
+                                0,        bits(s.colliders[i].queryDistance),
+                                0,        0,
+                                0,        bits(1),
+                                0,        0,
+                                0,        bits(1),
+                                body,     bits(s.bodyStiffness()),
+                                friction, n,
+                                ~0u,      U(closedSurface(m.triangles)),
+                                0,        0});
     }
     uniform("uPredict", Words(12));
     uniform("uVertexBase", Words(12));
@@ -248,15 +255,17 @@ struct Compute {
     uniform("uClothBend", {h, 0, 0, 0});
     uniform("uGather", {n, 0, 0, 0});
     U indexed = s.scaleScope == "component";
-    uniform("uNnReduce", {n, s.groups, indexed, U(s.deterministic)});
-    uniform("uNnStage",
-            {n, s.groups, n / 32, 32, bits(std::log(2.5 * limit)), U(indexedPool), U(s.deterministic), 0});
+    uniform("uNnReduce",
+            {n, s.groups, indexed, U(s.deterministic), bits(std::log(limit)), 0, 0, 0});
+    uniform("uNnStage", {n, s.groups, n / 32, 32, bits(std::log(limit)), U(indexedPool),
+                         U(s.deterministic), 0});
     uniform("uScan", {cells, cells + 3, cells / 256, 0});
     uniform("uUtilHashCells", {cells * 2, 0, 0, 0});
     uniform("uUtilVerts", {n, 0, 0, 0});
     uniform("uExportForce", {n, f, 0, 1});
     uniform("uConstraints", {U(springs.size() / 20), U(s.stitches.size()), bits(invDt), 0});
-    uniform("uContactEval", {cloth, bits(1000), friction, bits(1e-5), vt, ee, body, bits(2450)});
+    uniform("uContactEval",
+            {cloth, bits(1000), friction, bits(1e-5), vt, ee, body, bits(s.bodyStiffness())});
     uniform("uHashFace", {f, 0, query, cells, 31, 5, 10, 29});
     uniform("uHashEdge", {e, 1, query, cells, 31, 5, 10, 29});
     uniform("uQueryVt", {n, f, query, vt, cells, 31, 5, 10, 29, 0, 0, 0});
@@ -332,7 +341,7 @@ struct Compute {
       bg.entries = entries.data();
       groups[k.name + variant] = device.CreateBindGroup(&bg);
     };
-    if (k.name == "trimesh_bvh_contact") {
+    if (k.name.starts_with("trimesh_")) {
       for (size_t i = 0; i < s.colliders.size(); ++i) {
         auto keys = k.resources;
         for (auto &key : keys)
@@ -456,15 +465,25 @@ struct Compute {
                : s.initialization == "gravity" ? 2u
                                                : 1u,
                n, 1, 0, 0, 0});
-      uniform("uVertexBase", {bits(invDt * invDt), bits(x), bits(y), bits(z), bits(s.bodyRadius),
-                              bits(2450), bits(.01 / invDt), n, U(s.primitives.size()), f, 0, 0});
+      uniform("uVertexBase",
+              {bits(invDt * invDt), bits(x), bits(y), bits(z), bits(s.bodyRadius),
+               bits(s.bodyStiffness()), bits(.01 / invDt), n, U(s.primitives.size()), f, 0, 0});
     }
     for (size_t i = 0; i < s.colliders.size(); i++) {
       auto &c = s.colliders[i];
       auto &mesh = c.mesh;
       c.pose.sample(frame, fraction, mesh.positions);
+      auto prefix = "trimesh-" + std::to_string(i + 1) + "-";
+      // Match NeDO's barycentric surface displacement from current to next.
+      // Upload zero motion too, when a moving obstacle comes to rest.
+      if (c.pose.data.size() > mesh.positions.size()) {
+        auto prev = steps ? mesh.previous.data() : c.pose.data.data();
+        Floats delta(mesh.positions.size());
+        for (size_t j = 0; j < delta.size(); ++j)
+          delta[j] = mesh.positions[j] - prev[j];
+        upload(prefix + "motion", delta);
+      }
       if (mesh.update(s.cachedBounds)) {
-        auto prefix = "trimesh-" + std::to_string(i + 1) + "-";
         upload(prefix + "bvh", mesh.nodes);
         if (!s.cachedBounds || !steps)
           upload(prefix + "tris", mesh.ordered);
@@ -533,6 +552,8 @@ struct Compute {
     pass = encoder.BeginComputePass();
     run("reduce_body_aabbs", g);
     run("cull_body_broadphase", ceilDiv(g, 64));
+    for (size_t i = 0; i < s.colliders.size(); ++i)
+      run("trimesh_query", grid, std::to_string(i));
     run("predict_step", grid);
     if (s.animated) {
       run("anim_body_predict", grid);
@@ -540,13 +561,9 @@ struct Compute {
     }
     if (!steps || g > 1)
       refresh(!steps);
-    double displacement = std::max(motion, double(speed) / invDt);
-    U repeats =
-        displacement > .85 * limit ? std::min(6., std::ceil(displacement / (.75 * limit)) + 2) : 3;
-    // Continue toward the original proposal after each budget-triggered contact
-    // refresh. Indirect retry slots are zeroed as soon as the snapshot is valid.
-    if (s.general || s.initialization == "inertial")
-      repeats = 8;
+    // NeDO retries prediction up to eight times. The GPU disables unused
+    // indirect dispatches once the proposal fits the current snapshot.
+    constexpr U repeats = 8;
     for (U i = 0; i < repeats; i++)
       project(false, i != 0, motion > 0, i + 1 == repeats);
     for (U i = 0; i < s.iterations; i++)
@@ -580,7 +597,6 @@ struct Compute {
       auto p = data + 4 * n + j * 8;
       check(p[5] != 2, "Deterministic force accumulator overflow or nonfinite force");
       check(!p[2] && !p[3] && !p[5] && !p[6], "Contact overflow or invalid GPU position");
-      speed = fp(p[4]);
     }
     for (const auto &l : s.cloth) {
       for (U i = 0; i < l.pose.count; i++) {

@@ -20,6 +20,13 @@
 /swatch/
 /trial/
 /summary.json
+/rollout/
+/cache/
+/sequence/
+/quality.json
+/delta.json
+*.pc2
+rollout.npz
 web-dat.f32
 web-dat.json
 last.obj

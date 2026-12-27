@@ -1,21 +1,26 @@
-#include "input.hpp"
+#include "bake.hpp"
 #include <fstream>
-#include <set>
 #include <iomanip>
-#include <optional>
+#include <set>
 
 namespace {
 const char *help = R"(NeDO.cpp | native cloth simulation with Dawn
   nedo --write-example INPUT
   nedo --validate INPUT
-  nedo --compare OUTPUT_A OUTPUT_B
+  nedo --compare OUTPUT_A OUTPUT_B [--per-frame] [--threshold-mm N ...] [--max-mm N] [--rms-mm N]
+  nedo --analyze INPUT OUTPUT [--per-frame] [--max-crossings N] [--max-penetration-mm N]
+                              [--max-strain-pct N] [--max-jitter-mm N]
+  nedo --export INPUT OUTPUT NEW_DIRECTORY [--format pc2|obj]
   nedo --probe
   nedo --self-test
-  nedo --example OUTPUT [--checkpoint 05|08] [--deterministic | --no-deterministic]
-  nedo INPUT OUTPUT [--checkpoint 05|08] [--deterministic | --no-deterministic]
-INPUT is a nedo.scene/1 JSON file or a directory with walk.json and walk.bin. OUTPUT must be a new directory.
---deterministic (default) uses fixed-point force sums and ordered neural pooling.
---no-deterministic restores the previous floating-point accumulation mode.
+  nedo --example OUTPUT [--checkpoint 05|08] [--no-determinism]
+  nedo INPUT OUTPUT [--checkpoint 05|08] [--no-determinism]
+INPUT is a nedo.scene/1 JSON file or a directory with walk.json and walk.bin.
+Use a new directory for each bake or export. Export defaults to NeDO rollout.npz.
+Analysis and comparison write JSON and exit 3 if a requested limit is exceeded.
+Use --example as INPUT for the built-in swatch in --analyze and --export.
+Deterministic mode (default) uses fixed-point force sums and ordered neural pooling.
+--no-determinism uses floating-point accumulation.
 05 selects 2026-12-05 (default), 08 selects 2026-12-08.
 )";
 Scene example() {
@@ -85,7 +90,7 @@ Scene load(const fs::path &dir, Json &j) {
     s.bodyRadius = j.at("radii").at(0);
     s.clothRadius = j.at("radii").at(1);
     check(std::isfinite(s.bodyRadius) && s.bodyRadius > 0 && s.clothRadius > 0 &&
-              s.clothRadius < .009,
+              s.clothRadius < .020,
           "Unsupported contact radii");
   }
   auto pose = [&](const Json &o) {
@@ -105,7 +110,6 @@ Scene load(const fs::path &dir, Json &j) {
     auto &obj = j.at(name);
     c.pose = pose(obj);
     if (name != "body") {
-      c.friction = .39f;
       c.queryDistance = .045f;
     }
     c.mesh.triangles = field<U>(binary, obj.at("tri"));
@@ -137,10 +141,10 @@ Scene load(const fs::path &dir, Json &j) {
     l.curved = std::find(curved.begin(), curved.end(), name) != curved.end();
     auto m = j.at("material").at(name).get<vector<double>>();
     check(m.size() >= 5 && m.size() <= 8 && (!tailored || m.size() == 8), "Invalid material");
-    l.material[6] = .30;
+    l.material[6] = m[4];
     std::copy(m.begin(), m.end(), l.material.begin());
     if (!tailored)
-      l.material[7] = name == "tie" ? 3.45 : j.value("damping", 5.1);
+      l.material[7] = j.value("damping", 0.);
     for (auto &p : obj.at("pins"))
       l.pins.push_back(indexOf(p, l.pose.count));
     for (auto &t : obj["stitches"])
@@ -167,7 +171,7 @@ Scene load(const fs::path &dir, Json &j) {
         m[0], m[1],
         m[2], m[3],
         0,    m[4],
-        0,    full.value("structured", false) ? base.material[7] : j.value("damping", 5.1)};
+        0,    full.value("structured", false) ? base.material[7] : j.value("damping", 0.)};
     l.host = field<U>(binary, obj.at("inlayHost"));
     l.pose.count = l.host.size();
     l.triangles = field<U>(binary, obj.at("inlayTri"));
@@ -242,20 +246,20 @@ void save(const fs::path &dir, const Scene &s, const Result &r, Json &j, bool ne
                {"setup", r.setup},
                {"pinMaxMM", r.pinMM},
                {"stats", {{"stepCount", (s.frames - 1) * s.steps}, {"contactOverflowCount", 0}}}};
-  if (s.general || !s.primitives.empty() || !s.attachments.empty() || s.scaleScope != "layer" ||
-      s.initialization != "adaptive" || s.cachedBounds) {
-    meta["fps"] = s.fps;
-    meta["scaleScope"] = s.scaleScope;
-    meta["solverGroups"] = s.groups;
-    meta["initialization"] = s.initialization;
-    meta["collisionBackend"] = s.cachedBounds ? "cached" : "direct";
-    meta["analyticColliders"] = s.primitives.size();
-    meta["surfaceAttachments"] = s.attachments.size();
-    meta["animatedBodies"] = Json::array();
-    for (auto &l : s.cloth)
-      if (l.animated)
-        meta["animatedBodies"].push_back(l.name);
-  }
+  meta["fps"] = s.fps;
+  meta["filterRings"] = s.filterRings();
+  meta["queryRadius"] = s.queryRadius();
+  meta["bodyContactStiffness"] = s.bodyStiffness();
+  meta["scaleScope"] = s.scaleScope;
+  meta["solverGroups"] = s.groups;
+  meta["initialization"] = s.initialization;
+  meta["collisionBackend"] = s.cachedBounds ? "cached" : "direct";
+  meta["analyticColliders"] = s.primitives.size();
+  meta["surfaceAttachments"] = s.attachments.size();
+  meta["animatedBodies"] = Json::array();
+  for (auto &l : s.cloth)
+    if (l.animated)
+      meta["animatedBodies"].push_back(l.name);
   size_t inlay = 0;
   for (const auto &l : s.cloth) {
     if (l.lining) {
@@ -321,92 +325,21 @@ void writeExample(const fs::path &dir) {
   info.close();
   check(bool(info) && bool(out), "Cannot save example");
 }
-void compare(const fs::path &left, const fs::path &right) {
-  auto a = Json::parse(std::ifstream(left / "web-dat.json"));
-  auto b = Json::parse(std::ifstream(right / "web-dat.json"));
-  for (const auto &key : {"frames", "layers", "iterations", "substeps"})
-    check(a.at(key) == b.at(key), "Different simulations");
-  check(a.value("fps", 30.0) == b.value("fps", 30.0), "Different sample rates");
-  for (auto key : {"inputs", "counts", "material", "full"})
-    if (a.contains(key) && b.contains(key))
-      check(a[key] == b[key], "Incompatible simulation metadata");
-  U frames = indexOf(a.at("frames"), 10001);
-  auto size = fs::file_size(left / "web-dat.f32");
-  check(frames > 1 && size > 0 && size <= 96000000 &&
-            size == fs::file_size(right / "web-dat.f32") && size % (12 * frames) == 0,
-        "Invalid result size");
-  auto read = [&](const fs::path &dir) {
-    Floats data(size / 4);
-    check(bool(std::ifstream(dir / "web-dat.f32", std::ios::binary)
-                   .read(reinterpret_cast<char *>(data.data()), size)),
-          "Read failure");
-    return data;
-  };
-  auto x = read(left), y = read(right);
-  size_t stride = x.size() / frames;
-  for (const auto &meta : {&a, &b})
-    if (meta->contains("vertices"))
-      check(meta->at("vertices") == stride / 3, "Result size disagrees with vertex count");
-  for (size_t i = 0; i < stride; i++)
-    check(std::isfinite(x[i]), "Nonfinite starting pose");
-  check(std::equal(x.begin(), x.begin() + stride, y.begin()), "Different starting pose");
-  vector<double> distances;
-  double sum = 0, maximum = 0;
-  size_t peakIndex = 0;
-  for (size_t i = stride; i < x.size(); i += 3) {
-    double d = 1000 * std::hypot(double(x[i]) - y[i], double(x[i + 1]) - y[i + 1],
-                                 double(x[i + 2]) - y[i + 2]);
-    check(std::isfinite(d), "Nonfinite result");
-    if (d > maximum) {
-      maximum = d;
-      peakIndex = i;
-    }
-    sum += d * d;
-    distances.push_back(d);
-  }
-  Json peak = nullptr;
-  if (maximum > 0) {
-    size_t v = peakIndex % stride / 3;
-    peak = {{"frame", peakIndex / stride}, {"globalVertex", v}};
-    // Older reports may omit the layer sizes. A global index still locates the sample.
-    const auto &meta = a.contains("counts") ? a : b;
-    if (meta.contains("counts")) {
-      const auto &counts = meta.at("counts");
-      check(counts.is_array() && counts.size() == meta.at("layers").size(), "Invalid layer counts");
-      size_t start = 0;
-      for (size_t i = 0; i < counts.size(); ++i) {
-        size_t n = indexOf(counts[i], stride / 3 + 1);
-        if (v >= start && v < start + n) {
-          peak["layer"] = meta.at("layers").at(i);
-          peak["vertex"] = v - start;
-        }
-        start += n;
-      }
-      check(start == stride / 3, "Layer counts disagree with result size");
-    }
-  }
-  std::sort(distances.begin(), distances.end());
-  auto count = distances.size();
-  auto percentile = [&](double q) {
-    double p = q * (count - 1);
-    size_t lo = size_t(p);
-    return std::lerp(distances[lo], distances[size_t(std::ceil(p))], p - lo);
-  };
-  std::cout << Json{{"samples", count},
-                    {"rmsMM", std::sqrt(sum / count)},
-                    {"p95MM", percentile(.95)},
-                    {"p99MM", percentile(.99)},
-                    {"maxMM", distances.back()},
-                    {"peak", peak}}
-                   .dump(2)
-            << '\n';
-}
 void tests() {
   auto s = example();
   s.topology();
   s.weights(model05);
   check(s.faces == 1536 && s.edges == 2360 && s.hinges == 2248 && s.verts == 832,
         "Swatch topology failed");
+  check(!s.layered() && s.filterRings() == 2 && s.groups == 1, "Wrong single-layer settings");
+  auto pair = example();
+  pair.cloth.push_back(s.cloth.front());
+  pair.topology();
+  check(pair.filterRings() == 1 && pair.bodyStiffness() == 2000 && pair.queryRadius() == .008 &&
+            pair.groups == 1,
+        "Wrong layered settings");
+  check(pair.buffers.at("vtFilterColIdx").size() < s.buffers.at("vtFilterColIdx").size(),
+        "Expected tighter exclusion at seams");
   check(s.buffers.at("nedo-weights-fp32").front() == 1051607040 &&
             s.buffers.at("nedo-weights-f16").front() == 836449650,
         "Weight packing failed");
@@ -473,8 +406,18 @@ int main(int argc, char **argv) {
       writeExample(args[1]);
       return 0;
     }
-    if (args.size() == 3 && args[0] == "--compare") {
-      compare(args[1], args[2]);
+    if (!args.empty() && args[0] == "--compare")
+      return compareBakes(args);
+    if (!args.empty() && (args[0] == "--analyze" || args[0] == "--export")) {
+      check(args.size() >= 3, "Expected INPUT and bake directory");
+      Json j;
+      auto scene = args[1] == "--example" ? example() : load(args[1], j);
+      prepare(scene, j);
+      Bake bake(args[2]);
+      bake.match(scene, j);
+      if (args[0] == "--analyze")
+        return analyze(scene, bake, args);
+      exportAnimation(scene, bake, args);
       return 0;
     }
     if (args.size() == 2 && args[0] == "--validate") {
@@ -486,11 +429,11 @@ int main(int argc, char **argv) {
       return 0;
     }
     bool newer = false, checkpointSet = false;
-    std::optional<bool> deterministic;
+    bool deterministic = true;
     for (size_t i = 2; i < args.size(); ++i) {
-      if (args[i] == "--deterministic" || args[i] == "--no-deterministic") {
-        check(!deterministic.has_value(), "Specify at most one determinism flag");
-        deterministic = args[i] == "--deterministic";
+      if (args[i] == "--no-determinism") {
+        check(deterministic, "Duplicate --no-determinism");
+        deterministic = false;
       } else if (args[i] == "--checkpoint") {
         check(!checkpointSet, "Duplicate --checkpoint");
         checkpointSet = true;
@@ -511,8 +454,7 @@ int main(int argc, char **argv) {
     Json j;
     Scene s = args[0] == "--example" ? example() : load(args[0], j);
     prepare(s, j);
-    if (deterministic.has_value())
-      s.deterministic = *deterministic;
+    s.deterministic = deterministic;
     s.weights(newer ? model08 : model05);
     auto r = simulate(s);
     save(output, s, r, j, newer);

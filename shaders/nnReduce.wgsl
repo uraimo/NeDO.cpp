@@ -18,6 +18,7 @@ struct NnReduceParams {
   numGroups: u32,
   indexed: u32,
   deterministic: u32,
+  maxLogScale: f32, // Cap accepted history before the next network evaluation.
 }
 
 const F32_TINY: f32 = 1.17549435e-38;
@@ -236,7 +237,7 @@ fn nn_reduce_finalize(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rms = max(pk * sqrt(meanSq), F32_TINY);
 
   let prev = groupState[g];
-  groupState[g] = vec4<f32>(prev.xyz, rms);
+  groupState[g] = vec4<f32>(min(prev.xyz, vec3<f32>(params.maxLogScale)), rms);
 }
 
 // Generalized per-group fused reduction (1 workgroup per solver group, arbitrary numGroups):
@@ -390,6 +391,6 @@ fn nn_reduce_per_group(
     let meanSq = max(sumSq / count, F32_TINY);
     let rms = max(pk * sqrt(meanSq), F32_TINY);
     let prev = groupState[g];
-    groupState[g] = vec4<f32>(prev.xyz, rms);
+    groupState[g] = vec4<f32>(min(prev.xyz, vec3<f32>(params.maxLogScale)), rms);
   }
 }

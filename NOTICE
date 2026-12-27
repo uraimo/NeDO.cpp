@@ -13,6 +13,11 @@ Related NeDO revisions: a76da7a7e9, 7088be69f9 and c9134bfb43.
 Version 0.3 adds optional fixed-point force accumulation and ordered
 neural pooling to the native implementation and adapted WGSL kernels.
 
+Version 0.5 adapts the NeDO solver, body contact, collision topology and
+rollout conventions from https://github.com/zhojyu/nedo (Apache-2.0).
+The native GPU implementation changes contact planes, relative friction,
+prediction, the scale history limit and two-ring exclusions.
+
 Build dependencies
 Dawn and Tint: https://dawn.googlesource.com/dawn/ (BSD-3-Clause).
 nlohmann/json: https://github.com/nlohmann/json (MIT).

@@ -20,7 +20,7 @@ set(report [[{"runs":{},"comparisons":{}}]])
 foreach(run IN ITEMS floating-1 deterministic-1 deterministic-2 floating-2)
   set(args --checkpoint "${CHECKPOINT}")
   if(run MATCHES "^floating")
-    list(APPEND args --no-deterministic)
+    list(APPEND args --no-determinism)
   endif()
   execute_process(COMMAND "${NEDO}" "${INPUT}" "${OUTPUT}/${run}" ${args}
                   OUTPUT_VARIABLE result COMMAND_ERROR_IS_FATAL ANY)

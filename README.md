@@ -1,6 +1,6 @@
 # NeDO.cpp
 
-**Bake cloth motion from the terminal with C++20 and Dawn.** Run a two-second swatch simulation, export the final mesh as an OBJ, or compare two pretrained NeDO checkpoints on the same animation.
+**Bake cloth motion from the terminal with C++20 and Dawn.** Simulate a garment, inspect contact and strain, and export an animation for the original NeDO renderers or Blender.
 
 [Original NeDO](https://github.com/zhojyu/nedo) · [NeDO Web Sim](https://github.com/scottstts/NeDO-Web-Sim) · [Dawn](https://dawn.googlesource.com/dawn/) · [JSON scenes](SCENES.md) · [Binary packets](FORMAT.md) · [Apache 2.0](LICENSE)
 
@@ -10,7 +10,15 @@
 
 [Neural Deformable Optimizer (NeDO)](https://github.com/zhojyu/nedo) uses a learned optimizer in a physics simulation. The mesh, material, gravity and contacts determine the forces. A small neural network helps update the vertex positions over successive solver iterations. Changing the checkpoint can change how a fold settles, even with identical inputs.
 
-This independent port follows the cloth solver in [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0). C++ handles mesh preparation, collision geometry, GPU dispatch and file I/O. Dawn runs the WGSL compute shaders via Metal or Vulkan. Both models and the shaders are embedded in one native executable. Running it requires no browser, JavaScript, WebAssembly, Python, CUDA or separate model download.
+This independent port uses GPU kernels adapted from [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0). C++ handles mesh preparation, collision geometry, GPU dispatch and file I/O. Dawn runs the WGSL compute shaders via Metal or Vulkan. Both models and the shaders are embedded in one native executable. Running it requires no browser, JavaScript, WebAssembly, Python, CUDA or separate model download.
+
+## Changes in 0.5.0
+
+This release follows [NeDO’s base settings](https://github.com/zhojyu/nedo/blob/main/config.yaml) and [prediction and update rules](https://github.com/zhojyu/nedo/blob/main/nedo/solver/solver.py) more closely. It uses global neural scaling by default, up to eight projection passes and a limit on the scale carried into the next iteration. For stitched or layered garments, NeDO.cpp selects contact settings from the [two-layer example](https://github.com/zhojyu/nedo/blob/main/examples/configs/two-layers.yaml). See [solver settings](SCENES.md#solver-settings) for the selection rule. For prescribed triangle obstacles, the solver builds contact planes once per substep and includes motion of the closest triangle in friction. Closed obstacles use ray parity for the inside test with a local normal fallback.
+
+**Recheck approved animations when upgrading.** Existing JSON scenes and packed inputs still load. Explicit material, timing, radii and scale settings take precedence. Defaults and contact calculations have changed, so motion can change. Keep the original position stream for exact playback. The native implementation uses Dawn, FP16 neural inference and deterministic reductions. It does not guarantee numerical parity with the Python/CUDA solver.
+
+In scripts, omit the old `--deterministic` switch and replace `--no-deterministic` with `--no-determinism`. This is the only switch for accumulation mode.
 
 ## Build
 
@@ -36,7 +44,7 @@ To install locally, run `cmake --install build --prefix "$HOME/.local"`. The com
 
 ## First simulation
 
-NeDO.cpp runs **deterministically by default** with checkpoint `05`. Add [`--no-deterministic`](#repeat-a-simulation) to use the previous floating-point accumulation mode.
+NeDO.cpp runs **deterministically by default** with checkpoint `05`. Use [`--no-determinism`](#repeat-a-simulation) for floating-point accumulation.
 
 ```sh
 ./build/nedo --example drape
@@ -66,24 +74,24 @@ For a useful baseline, run the **same** checkpoint twice into different director
 
 ## Repeat a simulation
 
-**Starting with 0.4.0, deterministic mode is the default.** Existing commands that pass `--deterministic` still work. To verify repeatability, bake the same scene twice and compare the position files.
+To verify repeatability, bake the same scene twice and compare the position files.
 
 ```sh
 ./build/nedo examples/sleeve.json take-a
-./build/nedo examples/sleeve.json take-b --checkpoint 05 --deterministic
+./build/nedo examples/sleeve.json take-b --checkpoint 05
 ./build/nedo --compare take-a take-b
 cmp take-a/web-dat.f32 take-b/web-dat.f32
 ```
 
-Use **`--no-deterministic`** to run with the floating-point accumulation used by default in 0.3.0. Repeated bakes in this mode can produce different folds. For example, to compare both modes on an existing packed scene, run
+Use **`--no-determinism`** to allow unordered floating-point accumulation. Repeated bakes in this mode can produce different folds. For example, to compare both modes on an existing packed scene, run
 
 ```sh
 ./build/nedo my-scene my-bake
-./build/nedo my-scene previous-mode --no-deterministic
-./build/nedo --compare my-bake previous-mode
+./build/nedo my-scene floating --no-determinism
+./build/nedo --compare my-bake floating
 ```
 
-Both modes accept JSON scenes, packed directories and `--example`. They preserve the selected checkpoint, time steps and collision settings. Use at most one mode flag. Check the `deterministic` field in `web-dat.json` to see which mode ran.
+Both modes accept JSON scenes, packed directories and `--example`. They preserve the selected checkpoint, time steps and collision settings. Check the `deterministic` field in `web-dat.json` to see which mode ran.
 
 ### What changes
 
@@ -104,7 +112,7 @@ Run the [benchmark script](benchmark.cmake) from the source directory. Use a fre
 cmake -DINPUT=examples/sleeve.json -DOUTPUT=trial -P benchmark.cmake
 ```
 
-Replace `examples/sleeve.json` with a scene file or a packet directory. Optional settings include `-DCHECKPOINT=08` and `-DNEDO=/path/to/nedo`. The script runs the previous mode first and last, with two deterministic bakes in between. It retains all four bakes and writes timings, stream hashes and pairwise distances to `trial/comparison.json`. It returns an error if the two deterministic streams differ. Compare the distances between modes with the variation between the two `floating` runs. Check `peak` to locate the largest difference for visual inspection.
+Replace `examples/sleeve.json` with a scene file or a packet directory. Optional settings include `-DCHECKPOINT=08` and `-DNEDO=/path/to/nedo`. The script runs floating-point accumulation first and last, with two deterministic bakes in between. It retains all four bakes and writes timings, stream hashes and pairwise distances to `trial/comparison.json`. It returns an error if the two deterministic streams differ. Compare the distances between modes with the variation between the two `floating` runs. Check `peak` to locate the largest difference for visual inspection.
 
 ## Bake your own animation
 
@@ -130,6 +138,66 @@ Existing [`walk.json` and `walk.bin` packets](FORMAT.md) still work. Pass the di
 | `web-dat.json` | Layer names and counts, adapter, checkpoint date and digest, timings and diagnostics |
 
 `seconds` measures the simulation loop including per-frame GPU readback. `setup` measures device and compute initialization. Input parsing, topology preparation and output writes are outside both timers. `firstFrame` is included in `seconds`. A contact overflow or nonfinite simulation result fails the command.
+
+## Inspect a bake
+
+All three commands below work on existing results without GPU access. Keep the original input alongside your bake. It supplies the rest geometry, topology and obstacle motion. For a built-in swatch, pass `--example` in place of the input.
+
+### Check cloth quality
+
+```sh
+./build/nedo --analyze --example drape
+./build/nedo --analyze examples/sleeve.json sleeve --per-frame > quality.json
+./build/nedo --analyze my-scene my-bake --max-crossings 0 --max-penetration-mm 0.5
+```
+
+The last command shows example acceptance limits for a scene with closed obstacles. Choose tolerances for your own material and motion. Both `--analyze` and `--compare` print JSON. They exit with **3** if any requested limit is exceeded and still print the report. Equality passes. Invalid inputs return a separate error.
+
+| Measurement | How to read it |
+| --- | --- |
+| `crossings` | Counts intersecting triangle pairs at each saved pose, including frame zero. Separates nonadjacent self-contact, different layers and triangle obstacles. `first` locates the first pair. One fold can intersect several faces. |
+| `vertexContact` | Minimum gap to prescribed triangle and analytic obstacles in mm. Negative gaps indicate vertices inside a solid. Open meshes provide unsigned distances only. |
+| `surfacePeak` | For faces crossing a closed triangle obstacle, samples the face and its edges on a grid with 30 subdivisions. A crossing can occur even when all corners are clear. `maxPenetrationMM` combines these samples with vertex depths. |
+| `strainPct` | Absolute percentage change in each unique edge length from rest, including compression. Excludes frame zero. The peak identifies the edge and frame. |
+| `accelerationMS2`, `jitterMM` | Acceleration uses the centered second difference. The jitter estimate uses the magnitude of the fourth difference divided by 16, so alternating ±1 mm motion reads as 1 mm. Fast intentional motion also contributes. These need at least three and five frames respectively. |
+
+Use `--per-frame` to locate unusual frames. The optional limits `--max-crossings`, `--max-penetration-mm`, `--max-strain-pct` and `--max-jitter-mm` apply to the entire take. A penetration limit requires at least one obstacle and all triangle obstacles must be closed. The analyzer treats an obstacle as closed if every edge has two incident faces. Use non-self-intersecting solids for reliable inside tests.
+
+These checks cover visible meshes at saved poses. They can miss coplanar overlaps, contact between frames, small penetrations between samples and intersections with hidden interlinings. Analytic shapes are sampled at vertices only. Animated surfaces are visible layers and participate in triangle crossing tests.
+
+### Compare animations
+
+```sh
+./build/nedo --compare run-05 run-08 --threshold-mm 10 --threshold-mm 50 --per-frame > delta.json
+./build/nedo --compare take-a take-b --max-mm 0 --rms-mm 0
+```
+
+The summary includes statistics per layer. Each `--threshold-mm` counts vertex samples and distinct frames strictly above that distance. Use `--max-mm` or `--rms-mm` for pass/fail limits. Frame and vertex indices start at zero. The report skips the shared initial frame. Older multi-layer bakes need layer counts in at least one report for per-layer statistics.
+
+## Export animation
+
+```sh
+./build/nedo --export --example drape rollout
+```
+
+The default writes **`rollout.npz`** and a minimal **`plan.yaml`** for the [original NeDO renderers](https://github.com/zhojyu/nedo#blender-export). The archive follows [NeDO's recorder](https://github.com/zhojyu/nedo/blob/main/infer.py). It contains positions and faces, prescribed body positions and faces, a component ID per visible vertex, saved substep numbers, sample times, the frame interval and JSON metadata. Each visible layer is one component, including any simulated animated surface. Triangle obstacles form the body. The archive omits analytic shapes and hidden linings. Uncompressed ZIP32 archives must fit below 4 GiB.
+
+With Blender and a separate checkout of the original NeDO project you can turn the export into an animated scene.
+
+```sh
+blender -b -P /path/to/nedo/render_blender.py -- rollout
+```
+
+Open `rollout/rollout.blend` and keep `rollout_cache/` beside it. The native exporter itself needs neither Blender nor Python.
+
+For a mesh cache or a sequence of individual meshes, choose an export format.
+
+```sh
+./build/nedo --export --example drape cache --format pc2
+./build/nedo --export --example drape sequence --format obj
+```
+
+Both write an `animation.json` manifest mapping layer names to files with zero-based frame numbers. PC2 writes a frame-zero OBJ and a Point Cache 2 file per visible layer. Import each OBJ with its vertex order intact and preserve the original XYZ axes. In Blender, use a Mesh Cache modifier set to PC2, frame timing, start 0 and scale 1. Set scene FPS from the manifest. Rotate the object after import to change the up axis. OBJ sequences write one file per layer per frame. Both formats contain geometry in metres.
 
 ## Scope and troubleshooting
 

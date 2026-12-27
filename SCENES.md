@@ -26,10 +26,10 @@ Coordinates are XYZ in metres, with Y up by default. Mesh indices are local and 
 | --- | --- | --- |
 | `frames` | Required | Integer from 2 to 10,000 |
 | `fps` | 30 | Frames per second from 1 to 1,000 |
-| `substeps` | 6 | Integration steps per frame interval, 1–100 |
-| `iterations` | 5 | Learned updates per substep, 1–100 |
+| `substeps` | 10 | Integration steps per frame interval, 1–100 |
+| `iterations` | 30 | Learned updates per substep, 1–100 |
 | `gravity` | `[0,-9.81,0]` | Acceleration in m/s², one vector or one per frame |
-| `bodyRadius`, `clothRadius` | 0.0047, 0.0026 | Positive contact radii below 0.009 m |
+| `bodyRadius`, `clothRadius` | 0.002, 0.002 | Positive contact radii below 0.020 m |
 
 Each entry in `meshes` needs a unique `name`, a `type`, a list of XYZ `positions` and a list of index triples in `triangles`. Use a consistent winding and avoid degenerate triangles, nonmanifold edges and isolated vertices.
 
@@ -43,19 +43,19 @@ The optional `material` object accepts any subset of these defaults.
 
 ```json
 {
-  "density": 0.2, "triKe": 54, "triKa": 102, "edgeKe": 0.00096,
-  "friction": 0.48, "strainDamping": 0.0041, "clothFriction": 0.38, "dampingRate": 1.96
+  "density": 0.2, "triKe": 10, "triKa": 20, "edgeKe": 0.001,
+  "friction": 0.6, "strainDamping": 0, "clothFriction": 0.6, "dampingRate": 0
 }
 ```
 
-Use a positive surface density and nonnegative coefficients. `triKe` and `triKa` control in-plane deformation. `edgeKe` controls bending. `friction` applies to body contacts and `clothFriction` to cloth contacts.
+Omitted `clothFriction` follows `friction`. Use a positive surface density and nonnegative coefficients. `triKe` and `triKa` control in-plane deformation. `edgeKe` controls bending. `friction` applies to body contacts and `clothFriction` to cloth contacts.
 
 - `stays` contains rows of `[vertex, stiffness, damping, maxForce]` for springs pulling toward the vertex's own target.
 - `stitches` contains rows of `[vertex, edgeStart, edgeEnd, fraction, stiffness]`. A fraction of 0.5 selects the edge midpoint.
 
 ### Moving surfaces
 
-Use `type: "trimesh"` for an obstacle with prescribed motion. Its vertices follow the supplied poses exactly. The defaults are `friction` 0.24 and `queryDistance` 0.05 m. Keep the query distance at least as large as `bodyRadius`.
+Use `type: "trimesh"` for an obstacle with prescribed motion. Its vertices follow the supplied poses exactly. The defaults are `friction` 1.0 and `queryDistance` 0.05 m. Keep the query distance at least as large as `bodyRadius`.
 
 Use `type: "animated"` for a surface that follows a pose but can yield under contact. The solver advances the surface by the change in pose and pulls it toward the new targets. It omits free-fall gravity and inertia on these vertices. Use `pins` to lock selected points. The defaults are `friction` 0.5 and `selfContact` false.
 
@@ -96,12 +96,21 @@ Use a single value or a track of exactly `frames` values **including frame zero*
 
 ## Solver settings
 
+NeDO.cpp chooses contact settings from the input geometry. The base settings follow [NeDO](https://github.com/zhojyu/nedo/blob/main/config.yaml). With any stitches or more than one visible cloth layer, the solver uses settings from the [two-layer example](https://github.com/zhojyu/nedo/blob/main/examples/configs/two-layers.yaml). This selection rule is specific to NeDO.cpp. Animated surfaces do not count as garments.
+
+| Scene | Cloth query radius | Contact exclusion rings | Body contact stiffness |
+| --- | ---: | ---: | ---: |
+| Single unstitched cloth | 20 mm | 2 | 1000 |
+| Layered or stitched cloth | 8 mm | 1 | 2000 |
+
+If a supplied contact radius reaches 8 mm, the query radius stays at 20 mm. One ring excludes directly incident faces and edges, including connections across stitches. Two rings also exclude immediate neighbors. Cloth contact stiffness is 1000 in both cases. Read `queryRadius` in metres, `filterRings` and `bodyContactStiffness` in the bake report. Explicit frame timing and iteration counts remain in effect. At 30 Hz the default 10 substeps give a 1/300 s integration step.
+
 These top-level options also work in [binary packets](FORMAT.md).
 
 | Field | Choices |
 | --- | --- |
-| `scaleScope` | `component` groups vertices connected by triangle edges, `layer` gives each mesh one group, `global` shares a single group. Each group has separate neural pooling and gradient scaling. JSON scenes default to `component`, packets to `layer` |
-| `initialization` | `adaptive` (default), `inertial` or `gravity`. Scenes and packets explicitly selecting inertial prediction can continue toward the same proposed positions across contact refreshes, with up to eight projection passes |
+| `scaleScope` | `component` groups vertices connected by triangle edges, `layer` gives each mesh one group, `global` shares a single group. Each group has separate neural pooling and gradient scaling. Both input formats default to `global` |
+| `initialization` | `adaptive` (default), `inertial` or `gravity`. All modes can continue toward the same proposed positions across contact refreshes, with up to eight projection passes |
 | `collisionBackend` | `direct` (default) checks bounds on demand. `cached` computes shared vertex, edge and triangle bounds on the GPU and refits the triangle obstacle hierarchy on the CPU. Measure it on your own scene |
 
 These options draw on upstream [component scaling](https://github.com/zhojyu/nedo/commit/a76da7a7e9dec0afbb22a42b042a70490b161b89), [inertial prediction](https://github.com/zhojyu/nedo/commit/7088be69f979c117b8151bbb79cadd6e6e77e30b) and [collision culling](https://github.com/zhojyu/nedo/pull/22). NeDO.cpp implements collision checks in Dawn and WGSL. It does not load FastCollisionCUDA.

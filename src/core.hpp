@@ -10,9 +10,9 @@
 #include <map>
 #include <numeric>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
-#include <stdexcept>
 using namespace std::string_literals;
 using std::string;
 using std::vector;
@@ -38,10 +38,11 @@ struct Track {
   Floats data;
   void sample(U frame, double fraction, Floats &dest) const;
 };
+bool closedSurface(const Words &triangles);
 struct Collider {
   Track pose;
   Mesh mesh;
-  float friction = .24f, queryDistance = .05f;
+  float friction = 1.f, queryDistance = .05f;
 };
 using Vec3 = std::array<float, 3>;
 using Quat = std::array<float, 4>;
@@ -80,11 +81,11 @@ struct Attachment {
 };
 struct Scene {
   U frames = 0, steps = 0, iterations = 0, verts = 0, faces = 0, edges = 0, hinges = 0, stride = 0;
-  float bodyRadius = .0047f, clothRadius = .0026f;
+  float bodyRadius = .002f, clothRadius = .002f;
   float fps = 30;
-  string scaleScope = "layer", initialization = "adaptive";
+  string scaleScope = "global", initialization = "adaptive";
   U groups = 0;
-  bool deterministic = true, general = false, cachedBounds = false, animated = false;
+  bool deterministic = true, cachedBounds = false, animated = false;
   vector<Cloth> cloth;
   vector<Collider> colliders;
   vector<Primitive> primitives;
@@ -93,6 +94,16 @@ struct Scene {
   vector<Stitch> stitches;
   vector<std::array<float, 3>> gravity;
   std::map<string, Words> buffers;
+  // NeDO's two-layers preset keeps contact active next to seams.
+  bool layered() const {
+    return !stitches.empty() || std::count_if(cloth.begin(), cloth.end(),
+                                              [](auto &l) { return !l.animated && !l.lining; }) > 1;
+  }
+  double queryRadius() const {
+    return layered() && std::max(bodyRadius, clothRadius) < .008f ? .008 : .020;
+  }
+  U filterRings() const { return layered() ? 1 : 2; }
+  float bodyStiffness() const { return layered() ? 2000.f : 1000.f; }
   void topology();
   void weights(const unsigned char *);
 };

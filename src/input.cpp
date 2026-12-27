@@ -124,7 +124,7 @@ void mesh(Scene &s, const Json &o, Json &meta, size_t &total) {
     auto &c = s.colliders.emplace_back();
     c.pose = std::move(t);
     c.mesh.triangles = std::move(tri);
-    c.friction = scalar(o.value("friction", .24f));
+    c.friction = scalar(o.value("friction", 1.f));
     c.queryDistance = scalar(o.value("queryDistance", .05f), s.bodyRadius);
     return;
   }
@@ -167,10 +167,14 @@ void mesh(Scene &s, const Json &o, Json &meta, size_t &total) {
     if (o.contains("velocities"))
       vertices(o.at("velocities"), n, l.velocities);
     const auto m = o.value("material", Json::object());
-    l.material = {m.value("density", .2),        m.value("triKe", 54.),
-                  m.value("triKa", 102.),        m.value("edgeKe", .00096),
-                  m.value("friction", .48),      m.value("strainDamping", .0041),
-                  m.value("clothFriction", .38), m.value("dampingRate", 1.96)};
+    l.material = {m.value("density", .2),
+                  m.value("triKe", 10.),
+                  m.value("triKa", 20.),
+                  m.value("edgeKe", .001),
+                  m.value("friction", .6),
+                  m.value("strainDamping", 0.),
+                  m.value("clothFriction", m.value("friction", .6)),
+                  m.value("dampingRate", 0.)};
   }
   meta["material"][name] = l.material;
   if (o.contains("stays"))
@@ -229,7 +233,7 @@ double Primitive::pack(U frame, U sub, U steps, Words &out) const {
 }
 
 void readOptions(Scene &s, const Json &j) {
-  s.scaleScope = j.value("scaleScope", s.general ? "component" : "layer");
+  s.scaleScope = j.value("scaleScope", s.scaleScope);
   check(s.scaleScope == "component" || s.scaleScope == "layer" || s.scaleScope == "global",
         "Unknown scaleScope");
   s.initialization = j.value("initialization", "adaptive");
@@ -290,17 +294,17 @@ Scene loadScene(const fs::path &path, Json &metadata) {
   auto j = Json::parse(std::ifstream(path));
   check(j.at("format") == "nedo.scene/1", "Expected format nedo.scene/1");
   Scene s;
-  s.general = true;
   s.frames = integer(j.at("frames"), 10001);
-  s.steps = integer(j.value("substeps", Json(6)), 101);
-  s.iterations = integer(j.value("iterations", Json(5)), 101);
+  s.steps = integer(j.value("substeps", Json(10)), 101);
+  s.iterations = integer(j.value("iterations", Json(30)), 101);
   check(s.frames >= 2 && s.steps && s.iterations, "Invalid frames or solver settings");
   s.fps = scalar(j.value("fps", 30.f), 1);
   check(s.fps <= 1000, "Invalid fps");
   s.gravity = track<3>(j.value("gravity", Json{0, -9.81, 0}), s.frames);
   s.bodyRadius = scalar(j.value("bodyRadius", s.bodyRadius), 1.e-8f);
   s.clothRadius = scalar(j.value("clothRadius", s.clothRadius), 1.e-8f);
-  check(std::max(s.clothRadius, s.bodyRadius) < .009f, "Radii must be below the 9 mm query radius");
+  check(std::max(s.clothRadius, s.bodyRadius) < .020f,
+        "Radii must be below the 20 mm query radius");
   size_t bytes = 0;
   std::set<string> names;
   check(j.at("meshes").is_array(), "Expected a meshes array");
