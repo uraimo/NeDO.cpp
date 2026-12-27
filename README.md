@@ -1,6 +1,6 @@
 # NeDO.cpp
 
-**Bake cloth motion from the terminal with C++20 and Dawn.** Simulate a garment, inspect contact and strain, and export an animation for the original NeDO renderers or Blender.
+**Bake cloth motion from the terminal with C++20 and Dawn.** Simulate a garment, inspect contact and strain, and export an animation for the original NeDO renderers or Blender. Supports both MacOS(Metal) and Linux(Vulkan), if the requirement for CUDA of the original repo is a problem for you, this will help you with that.
 
 
 ![Three frames of the simulated swatch swinging down from two fixed corners](swatch.svg)
@@ -39,7 +39,7 @@ After the [build](#build), this complete job exercises a yielding body, an attac
 
 **Automation.** Check the exit code before reading files. Success is 0. A failed analysis or comparison limit returns 3 and still writes JSON. Other nonzero codes indicate errors. GPU progress goes to stderr. Keep the input with the bake. For provenance read `version`, `adapter`, `checkpoint`, `sha` (weight digest), `precision`, `deterministic`, `seconds` and `parameters` from `web-dat.json`. The parameters report summarizes the resolved simulation settings. It omits geometry and individual constraint and motion tracks.
 
-[Input and parameter reference](#input-and-parameter-reference) · [Check cloth quality](#check-cloth-quality) · [Compare animations](#compare-animations) · [Export](#export-animation) · [Troubleshooting](#scope-and-troubleshooting)
+[Input and parameter reference](#input-and-parameter-reference) · [Performance](#performance-on-the-p85-walk) · [Check cloth quality](#check-cloth-quality) · [Compare animations](#compare-animations) · [Export](#export-animation) · [Troubleshooting](#scope-and-troubleshooting)
 
 ## Build
 
@@ -130,6 +130,21 @@ When many GPU threads push on the same vertex, the order in which their contribu
 In deterministic mode, expect identical **position streams** when repeating a bake with the same executable, GPU, driver, input and options. A matching pair reports `maxMM` of zero and `peak` of `null`. The timing fields in the JSON report will still vary. Different machines, drivers, builds or collision settings can produce different motion. Preserve the original stream if you need exact playback across systems.
 
 Rounding can move a fold relative to a previous bake. Repeatability alone says little about physical accuracy. Check the motion and contact quality before replacing an approved bake.
+
+## Performance on the P85 walk
+
+NeDO.cpp ran this layered walking scene **2.79× as fast** as NeDO Web Sim on an Apple M1 Pro using Metal (macOS 15.8.4). The median simulation took **64.2% less time**, saving 138.7 seconds per bake.
+
+| Implementation | Run 1 | Run 2 | Run 3 | Median | Frame intervals/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| NeDO.cpp 0.7.0 · Release, deterministic | 79.35 s | 77.36 s | 77.31 s | **77.36 s** | 3.63 |
+| [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0) · Node.js | 216.01 s | 215.96 s | 220.63 s | **216.01 s** | 1.30 |
+
+Throughput is 281 frame intervals divided by the median time. Frame zero is the supplied pose.
+
+- **Workload.** Both solvers used the same private input packet and December 5 FP16 weights. The 282 frames at 30 Hz cover four visible cloth layers, two interlinings and 13,614 simulated vertices. Nine substeps per interval and eight iterations per substep give 2,529 physics steps.
+- **Timing.** We ran three native bakes followed by three offline Web Sim bakes, one at a time. Each timer includes simulation and per-frame GPU readback. Setup, file I/O and analysis are excluded. Web Sim ran under Node.js 26.15.1 with Dawn via `webgpu@0.6.2`. Results can differ in a browser or on another GPU.
+- **Motion.** All three native position streams were byte-identical. The solvers handle moving-surface friction differently. Across the three Web Sim runs, vertex distances from the native bake measured 8.39–8.43 mm RMS, with peaks of 188.0–191.5 mm at the skirt on frame 54.
 
 ### Benchmark your own scene
 
