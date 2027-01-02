@@ -155,7 +155,12 @@ fn test_vt_face(
   }
 }
 
-fn run_query_vt(v: u32) {
+// Each group still handles 64 queries. Four lanes take disjoint rows
+// from every cell, including the overflow bucket and partial tails.
+// Assigning rows after the cell lookup preserves the duplicate filter.
+const QUERY_LANES: u32 = 4u;
+
+fn run_query_vt(v: u32, part: u32) {
   if (v >= params.numVerts || params.numFaces == 0u) { return; }
 
   let flags = bitcast<u32>(candPin[v].w);
@@ -201,7 +206,7 @@ fn run_query_vt(v: u32) {
         let key = rowBase | (u32(gx) & params.maskXY);
         let start = hashOffsets[oBase + key];
         let end = hashOffsets[oBase + key + 1u];
-        for (var row = start; row < end; row = row + 1u) {
+        for (var row = start + part; row < end; row += QUERY_LANES) {
           let w0 = hashOrder[row * 2u];
           let w1 = hashOrder[row * 2u + 1u];
           if (any(w0.xyz > hi0Exp) | any(w1.xyz < lo0Exp)) { continue; }
@@ -233,7 +238,7 @@ fn run_query_vt(v: u32) {
           let key = rowBase + (u32(gx) & cMaskXY);
           let start = hashOffsets[oBase + key];
           let end = hashOffsets[oBase + key + 1u];
-          for (var row = start; row < end; row = row + 1u) {
+          for (var row = start + part; row < end; row += QUERY_LANES) {
             let w0 = hashOrder[row * 2u];
             let w1 = hashOrder[row * 2u + 1u];
             if (any(w0.xyz > hi0Exp) | any(w1.xyz < lo0Exp)) { continue; }
@@ -250,7 +255,7 @@ fn run_query_vt(v: u32) {
   let ovBucket = params.hashCells - 1u;
   let ovStart = hashOffsets[oBase + ovBucket];
   let ovEnd = hashOffsets[oBase + ovBucket + 1u];
-  for (var row = ovStart; row < ovEnd; row = row + 1u) {
+  for (var row = ovStart + part; row < ovEnd; row += QUERY_LANES) {
     let w0 = hashOrder[row * 2u];
     let w1 = hashOrder[row * 2u + 1u];
     if (any(w0.xyz > hi0Exp) | any(w1.xyz < lo0Exp)) { continue; }
@@ -258,7 +263,7 @@ fn run_query_vt(v: u32) {
   }
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(256)
 fn query_vt(
   @builtin(global_invocation_id) gid: vec3<u32>,
   @builtin(local_invocation_id) lid: vec3<u32>,
@@ -269,7 +274,7 @@ fn query_vt(
   }
   workgroupBarrier();
 
-  run_query_vt(gid.x);
+  run_query_vt(gid.x / QUERY_LANES, gid.x % QUERY_LANES);
 
   workgroupBarrier();
   if (lane < 16u) {
