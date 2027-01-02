@@ -2,7 +2,7 @@
 
 **High-performance native cloth simulation from the terminal with C++20 and Dawn.** Built to make [NeDO](https://github.com/zhojyu/nedo) fast and practical without CUDA, Python, or a browser — running natively on macOS (Metal) and Linux (Vulkan), while keeping deterministic mode byte-identical across optimizations.
 
-On the 282-frame P85 walk (Apple M1 Pro, Metal, FP16 deterministic), `NeDO.cpp` completes the full bake in **`41.59 s` wall** — **[5.23× faster](#performance-on-the-p85-walk)** than NeDO Web Sim 0.7.0 (`217.55 s`, saving `175.96 s`) and **`1.43×` faster** than `NeDO.cpp 0.7.1` (`59.27 s`) with **`0.0 mm` position drift** (identical `web-dat.f32` SHA-256).
+On the 282-frame P85 walk (Apple M1 Pro, Metal, FP16 deterministic), `NeDO.cpp 0.8.0` completes the full bake in **`41.59 s` wall** — **[5.23× faster](#performance-on-the-p85-walk)** than NeDO Web Sim 0.7.0 (`217.55 s`, saving `175.96 s`) and **`1.43×` faster** than `NeDO.cpp 0.7.1` (`59.27 s`) with **`0.0 mm` position drift** (identical `web-dat.f32` SHA-256).
 
 ![Three frames of the simulated swatch swinging down from two fixed corners](swatch.svg)
 
