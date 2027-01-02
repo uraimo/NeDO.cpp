@@ -299,7 +299,7 @@ struct Compute {
     uniform("uConstraints", {U(springs.size() / 20), U(s.stitches.size()), bits(invDt), 0});
     uniform("uContactEval",
             {cloth, bits(s.clothStiffness), friction, bits(s.edgeEps), vt, ee, body,
-             bits(s.bodyStiffness())});
+             s.animated ? bits(s.bodyStiffness()) : 0u});
     uniform("uHashFace", {f, 0, query, cells, 31, 5, 10, 29});
     uniform("uHashEdge", {e, 1, query, cells, 31, 5, 10, 29});
     uniform("uQueryVt", {n, f, query, vt, cells, 31, 5, 10, 29, 0, 0, 0});

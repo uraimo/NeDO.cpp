@@ -115,18 +115,38 @@ fn cloth_vt_gradient(@builtin(global_invocation_id) gid: vec3<u32>) {
   let b = candPin[t1].xyz;
   let c = candPin[t2].xyz;
 
-  let isCross = (posMass[vId].w < 0.0) || (posMass[t0].w < 0.0);
-  let k = select(params.stiffness, params.bodyStiffness, isCross);
-  if (k <= 0.0) { return; }
-  var r = select(params.radius, params.bodyRadius, isCross);
-  let rCustom = max(vertProps[vId].w, vertProps[t0].w);
-  if (isCross && rCustom > 0.0) { r = max(r, rCustom); }
+  var isCross = false;
+  var k = params.stiffness;
+  var r = params.radius;
+  if (params.bodyStiffness > 0.0) {
+    isCross = (posMass[vId].w < 0.0) || (posMass[t0].w < 0.0);
+    k = select(params.stiffness, params.bodyStiffness, isCross);
+    if (k <= 0.0) { return; }
+    r = select(params.radius, params.bodyRadius, isCross);
+    if (isCross) {
+      let rCustom = max(vertProps[vId].w, vertProps[t0].w);
+      if (rCustom > 0.0) { r = max(r, rCustom); }
+    }
+  } else if (k <= 0.0) {
+    return;
+  }
 
-  // Quick AABB reject
+  // Quick AABB reject (runs before posMass/vertProps loads when !animated!)
   let lo = min(a, min(b, c));
   let hi = max(a, max(b, c));
   let gapV = max(max(lo - p, p - hi), vec3<f32>(0.0));
-  if (dot(gapV, gapV) >= r * r) { return; }
+  let r2 = r * r;
+  if (dot(gapV, gapV) >= r2) { return; }
+
+  // Conservative plane-slab early-out before full closest-point edge checks
+  let abPre = b - a;
+  let acPre = c - a;
+  let nPre = cross(abPre, acPre);
+  let areaSqPre = dot(nPre, nPre);
+  if (areaSqPre > 0.0) {
+    let pnPre = dot(p - a, nPre);
+    if (pnPre * pnPre >= r2 * areaSqPre * 1.0001) { return; }
+  }
 
   let cl = triangle_closest_point(a, b, c, p);
   let sep = p - cl.point;

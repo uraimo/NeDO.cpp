@@ -104,20 +104,38 @@ fn cloth_ee_gradient(@builtin(global_invocation_id) gid: vec3<u32>) {
   let pb0 = candPin[b0].xyz;
   let pb1 = candPin[b1].xyz;
 
-  let isCross = (posMass[a0].w < 0.0) || (posMass[b0].w < 0.0);
-  let k = select(params.stiffness, params.bodyStiffness, isCross);
-  if (k <= 0.0) { return; }
-  var r = select(params.radius, params.bodyRadius, isCross);
-  let rCustom = max(vertProps[a0].w, vertProps[b0].w);
-  if (isCross && rCustom > 0.0) { r = max(r, rCustom); }
+  var isCross = false;
+  var k = params.stiffness;
+  var r = params.radius;
+  if (params.bodyStiffness > 0.0) {
+    isCross = (posMass[a0].w < 0.0) || (posMass[b0].w < 0.0);
+    k = select(params.stiffness, params.bodyStiffness, isCross);
+    if (k <= 0.0) { return; }
+    r = select(params.radius, params.bodyRadius, isCross);
+    if (isCross) {
+      let rCustom = max(vertProps[a0].w, vertProps[b0].w);
+      if (rCustom > 0.0) { r = max(r, rCustom); }
+    }
+  } else if (k <= 0.0) {
+    return;
+  }
 
-  // Quick AABB reject
+  // Quick AABB reject (runs before posMass/vertProps loads when !animated!)
   let lo0 = min(pa0, pa1);
   let hi0 = max(pa0, pa1);
   let lo1 = min(pb0, pb1);
   let hi1 = max(pb0, pb1);
   let gapV = max(max(lo0 - hi1, lo1 - hi0), vec3<f32>(0.0));
-  if (dot(gapV, gapV) >= r * r) { return; }
+  let r2 = r * r;
+  if (dot(gapV, gapV) >= r2) { return; }
+
+  // Conservative skew-line slab early-out before closest_edge_edge divisions
+  let crPre = cross(pa1 - pa0, pb1 - pb0);
+  let crSqPre = dot(crPre, crPre);
+  if (crSqPre > 1e-16) {
+    let dnPre = dot(pa0 - pb0, crPre);
+    if (dnPre * dnPre >= r2 * crSqPre * 1.0001) { return; }
+  }
 
   let st = closest_edge_edge(pa0, pa1, pb0, pb1, params.edgeEps);
   let sep = (pa0 + st.x * (pa1 - pa0)) - (pb0 + st.y * (pb1 - pb0));
