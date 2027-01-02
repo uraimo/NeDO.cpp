@@ -14,7 +14,7 @@ The primary goal of this native port is **maximum simulation throughput without 
 
 ## Running a job
 
-Version **0.7.1** and the current GPU optimization pass substantially accelerate simulation while keeping existing scene files, commands, defaults, and deterministic outputs unchanged. Use the same input, executable, adapter, precision and checkpoint when testing repeatability.
+Version **0.8.0** substantially accelerates GPU inference, gradient reduction, and collision queries while keeping existing scene files, commands, defaults, and deterministic outputs unchanged. Use the same input, executable, adapter, precision and checkpoint when testing repeatability.
 
 | Goal | Command or input |
 | --- | --- |
@@ -136,13 +136,13 @@ Rounding can move a fold relative to a previous bake. Repeatability alone says l
 
 | Implementation | Total wall time (282 frames) | Simulation loop (`seconds`) | Speedup vs Web Sim | Speedup vs `0.7.1` |
 | --- | ---: | ---: | ---: | ---: |
-| **NeDO.cpp (current)** · deterministic Release | **41.59 s** | **41.21 s** | **5.23×** | **1.43×** |
-| NeDO.cpp 0.7.1 (`main`) · deterministic Release | 59.27 s | 58.91 s | 3.67× | 1.00× |
+| **NeDO.cpp 0.8.0** · deterministic Release | **41.59 s** | **41.21 s** | **5.23×** | **1.43×** |
+| NeDO.cpp 0.7.1 · deterministic Release | 59.27 s | 58.91 s | 3.67× | 1.00× |
 | [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0) · Node.js | 217.55 s | 216.66 s | 1.00× | — |
 
-`NeDO.cpp` finishes the 282-frame walk **5.23× as fast** as Web Sim (saving **175.96 seconds**) and **1.43× as fast** as `0.7.1` (saving **17.68 seconds**, **6.82 frame intervals/s**), while reproducing the `0.7.0` / `0.7.1` reference positions **byte for byte** (`0.0 mm` max difference across all 3,173,333 vertex-frame samples, SHA-256 `8cdd41d23c9e1e0e418ace8967e875cb4f26f6eb46aee2d74755beee6b9c1fb1`).
+`NeDO.cpp 0.8.0` finishes the 282-frame walk **5.23× as fast** as Web Sim (saving **175.96 seconds**) and **1.43× as fast** as `0.7.1` (saving **17.68 seconds**, **6.82 frame intervals/s**), while reproducing the `0.7.0` / `0.7.1` reference positions **byte for byte** (`0.0 mm` max difference across all 3,173,333 vertex-frame samples, SHA-256 `8cdd41d23c9e1e0e418ace8967e875cb4f26f6eb46aee2d74755beee6b9c1fb1`).
 
-All native timings above are the mean of a symmetric interleaved `ABBA` run (`main`: `59.26 s` / `59.27 s` wall; current: `41.70 s` / `41.47 s` wall) on the same private P85 packet and December 5 FP16 weights on an Apple M1 Pro with Metal (macOS 15.8.4, AC power, Low Power Mode off). The walk has 13,614 simulated vertices across four visible layers and two interlinings, with nine substeps of eight solver iterations per frame interval. Web Sim ran offline on the same machine with Node.js 26.15.1 and Dawn via `webgpu@0.6.2`.
+All native timings above are the mean of a symmetric interleaved `ABBA` run (`0.7.1`: `59.26 s` / `59.27 s` wall; `0.8.0`: `41.70 s` / `41.47 s` wall) on the same private P85 packet and December 5 FP16 weights on an Apple M1 Pro with Metal (macOS 15.8.4, AC power, Low Power Mode off). The walk has 13,614 simulated vertices across four visible layers and two interlinings, with nine substeps of eight solver iterations per frame interval. Web Sim ran offline on the same machine with Node.js 26.15.1 and Dawn via `webgpu@0.6.2`.
 
 ### What drives the speedup
 
@@ -153,7 +153,7 @@ All native timings above are the mean of a symmetric interleaved `ABBA` run (`ma
 
 On other modes of the same 282-frame P85 walk (all verified byte-identical against `0.7.1`):
 
-| Mode | `0.7.1` (`seconds`) | Current (`seconds`) | Speedup | Exact vs `0.7.1` |
+| Mode | `0.7.1` (`seconds`) | `0.8.0` (`seconds`) | Speedup | Exact vs `0.7.1` |
 | --- | ---: | ---: | ---: | --- |
 | Checkpoint `05`, FP16, `direct` | 59.02 s | **41.47 s** | **1.42×** | `0.0000 mm` |
 | Checkpoint `08`, FP16, `direct` | 59.37 s | **41.28 s** | **1.44×** | `0.0000 mm` |

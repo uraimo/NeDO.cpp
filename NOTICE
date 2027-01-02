@@ -26,6 +26,12 @@ Version 0.7.1 changes FP16 matrix multiplication, gradient normalization,
 cloth gradient gathering and collision bounds checks in the adapted WGSL
 kernels. The native solver also overlaps readback with simulation.
 
+Version 0.8.0 adds subgroup-matrix FP16 neural inference (nnFastF16.wgsl)
+and fused deterministic gradient gathering and peak reduction
+(vertexGatherReduce.wgsl), and further optimizes BVH queries, contact
+gradient early-outs, parallel spatial-hash queries and DAT pin-pair
+compaction in the adapted WGSL kernels.
+
 Build dependencies
 Dawn and Tint: https://dawn.googlesource.com/dawn/ (BSD-3-Clause).
 nlohmann/json: https://github.com/nlohmann/json (MIT).
