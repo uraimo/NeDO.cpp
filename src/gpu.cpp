@@ -9,6 +9,8 @@ namespace {
 using namespace wgpu;
 Instance instance;
 bool timedWait = false;
+bool hasSubgroups = false;
+bool hasSubgroupMatrixF16 = false;
 Device device;
 Queue queue;
 std::mutex errorMutex;
@@ -33,9 +35,16 @@ void checkGPU() {
     throw std::runtime_error("Dawn: " + error);
 }
 string probe(bool &fp32) {
+  hasSubgroups = false;
+  hasSubgroupMatrixF16 = false;
+  const char *unsafeToggle = "allow_unsafe_apis";
+  DawnTogglesDescriptor toggles;
+  toggles.enabledToggleCount = 1;
+  toggles.enabledToggles = &unsafeToggle;
   InstanceFeatureName waitFeature = InstanceFeatureName::TimedWaitAny;
   timedWait = HasInstanceFeature(waitFeature);
   InstanceDescriptor optionsForInstance;
+  optionsForInstance.nextInChain = &toggles;
   if (timedWait) {
     optionsForInstance.requiredFeatureCount = 1;
     optionsForInstance.requiredFeatures = &waitFeature;
@@ -43,6 +52,7 @@ string probe(bool &fp32) {
   instance = CreateInstance(&optionsForInstance);
   check(bool(instance), "No Dawn instance");
   RequestAdapterOptions options;
+  options.nextInChain = &toggles;
 #ifdef __APPLE__
   options.backendType = BackendType::Metal;
 #else
@@ -61,10 +71,38 @@ string probe(bool &fp32) {
   waitFor(done);
   check(bool(adapter), "No Dawn GPU adapter");
   fp32 = fp32 || !adapter.HasFeature(FeatureName::ShaderF16);
-  FeatureName f = FeatureName::ShaderF16;
+  hasSubgroups = adapter.HasFeature(FeatureName::Subgroups);
+  AdapterPropertiesSubgroupMatrixConfigs smConfigs;
+  AdapterInfo info;
+  const bool hasSmExt = adapter.HasFeature(FeatureName::ChromiumExperimentalSubgroupMatrix);
+  if (hasSmExt)
+    info.nextInChain = &smConfigs;
+  adapter.GetInfo(&info);
+  bool hasF16Matrix8x8x8 = false;
+  if (hasSmExt) {
+    for (size_t i = 0; i < smConfigs.configCount; ++i) {
+      const auto &c = smConfigs.configs[i];
+      if (c.componentType == SubgroupMatrixComponentType::F16 &&
+          c.resultComponentType == SubgroupMatrixComponentType::F16 && c.M == 8 && c.N == 8 &&
+          c.K == 8) {
+        hasF16Matrix8x8x8 = true;
+        break;
+      }
+    }
+  }
+  hasSubgroupMatrixF16 = !fp32 && hasSubgroups && hasF16Matrix8x8x8 &&
+                         info.subgroupMinSize == 32 && info.subgroupMaxSize == 32;
+  vector<FeatureName> requiredFeatures;
+  if (!fp32)
+    requiredFeatures.push_back(FeatureName::ShaderF16);
+  if (hasSubgroups)
+    requiredFeatures.push_back(FeatureName::Subgroups);
+  if (hasSubgroupMatrixF16)
+    requiredFeatures.push_back(FeatureName::ChromiumExperimentalSubgroupMatrix);
   DeviceDescriptor desc;
-  desc.requiredFeatureCount = fp32 ? 0 : 1;
-  desc.requiredFeatures = &f;
+  desc.nextInChain = &toggles;
+  desc.requiredFeatureCount = requiredFeatures.size();
+  desc.requiredFeatures = requiredFeatures.empty() ? nullptr : requiredFeatures.data();
   desc.SetDeviceLostCallback(CallbackMode::AllowSpontaneous,
                              [](const Device &, DeviceLostReason r, StringView msg) {
                                if (r != DeviceLostReason::Destroyed)
@@ -84,8 +122,6 @@ string probe(bool &fp32) {
   waitFor(done);
   check(bool(device), "No Dawn device");
   queue = device.GetQueue();
-  AdapterInfo info;
-  adapter.GetInfo(&info);
   return string(std::string_view(info.device)) + " / " + string(std::string_view(info.description));
 }
 namespace {
@@ -112,15 +148,20 @@ struct Compute {
   U n, g, f, h, e, grid, steps = 0;
   float invDt;
   Floats pins, targets, forces;
-  bool surface;
+  bool surface, fastNn;
   Words primitives;
   Words springs;
   explicit Compute(Scene &scene)
       : s(scene), n(s.verts), g(s.cloth.size()), f(s.faces), h(s.hinges), e(s.edges), grid(n / 64),
         invDt(s.steps * s.fps), pins(n * 4), targets(s.animated ? n * 4 : 0),
-        surface(s.surfaceContacts()), springs((s.springs.size() + s.attachments.size()) * 20) {
+        surface(s.surfaceContacts()), fastNn(hasSubgroupMatrixF16 && !s.fp32),
+        springs((s.springs.size() + s.attachments.size()) * 20) {
     initialize();
     for (auto k : kernels) {
+      if (k.module == "nnFastF16" && !fastNn)
+        continue;
+      if (fastNn && (k.module == "nnEncodeF16" || k.module == "nnUpdateF16"))
+        continue;
       if (s.fp32 && (k.module == "nnEncodeF16" || k.module == "nnUpdateF16")) {
         k.module.resize(k.module.size() - 3);
         for (auto &resource : k.resources)
@@ -174,6 +215,19 @@ struct Compute {
       auto mode = BufferUsage::Storage;
       if (key.ends_with("Args"))
         mode |= BufferUsage::Indirect;
+      if (fastNn && key == "nedo-weights-f16") {
+        // Append 6 broadcasted 8x96 bias tiles so subgroupMatrixLoad satisfies Dawn's >=16B stride.
+        Words w16 = v;
+        w16.reserve(v.size() + 6u * 8u * 48u);
+        for (U base : {2544u, 4920u, 14208u, 14232u, 14256u, 14280u}) {
+          const auto first = v.begin() + base * 2u;
+          for (U row = 0; row < 8u; ++row)
+            w16.insert(w16.end(), first, first + 48u);
+        }
+        allocate(key, w16.size() * 4, mode);
+        upload(key, w16);
+        continue;
+      }
       allocate(key, v.size() * 4, mode);
       upload(key, v);
     }
@@ -205,6 +259,8 @@ struct Compute {
     allocate("bodyCull", g * 512);
     allocate("wakeSticky", 16);
     allocate("h0AndV", n * (s.fp32 ? 768 : 384));
+    if (fastNn)
+      allocate("nnZ", n * 192);
     allocate("groupStats", s.groups * 16);
     // Give each tile (or each vertex for disconnected panels) one private slot.
     // Avoid allocating a dense groups-by-vertices table.
@@ -517,9 +573,16 @@ struct Compute {
       run("analytic_surface_grad", ceilDiv(f, 64));
     run("nn_reduce_peak", ceilDiv(n, 128));
     run("nn_reduce_per_group", s.groups);
-    run("nn_encode", n / 32);
-    run("nn_update", n / 32);
-    run("nn_scale_head", s.groups);
+    if (fastNn) {
+      run("nn_encode_fast", n / 32);
+      run("nn_update_main", n / 32);
+      run("nn_update_dir", n / 32);
+      run("nn_scale_head", s.groups);
+    } else {
+      run("nn_encode", n / 32);
+      run("nn_update", n / 32);
+      run("nn_scale_head", s.groups);
+    }
     project(true, false, false, true);
   }
   void advance(U frame, U sub) {
