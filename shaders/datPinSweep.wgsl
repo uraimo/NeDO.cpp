@@ -197,7 +197,7 @@ fn certify_ee_unoriented(axis: vec3<f32>, a0: vec3<f32>, a1: vec3<f32>, b0: vec3
 
 @compute @workgroup_size(64)
 fn dat_pin_sweep_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let count = min(counters[0], params.vtCap);
+  let count = min(select(counters[0], counters[88], params._pad0 != 0u), params.vtCap);
   let pairIdx = gid.x;
   if (pairIdx >= count) { return; }
 
@@ -216,15 +216,16 @@ fn dat_pin_sweep_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
   let p0Pin = (bitcast<u32>(c0.w) & 1u) != 0u;
   let p1Pin = (bitcast<u32>(c1.w) & 1u) != 0u;
   let p2Pin = (bitcast<u32>(c2.w) & 1u) != 0u;
+  if (params._pad0 != 0u && vPin && p0Pin && p1Pin && p2Pin) { return; }
 
   let dv4 = dispBuf[v];
   let dt04 = dispBuf[t0];
   let dt14 = dispBuf[t1];
   let dt24 = dispBuf[t2];
-  let vDrv = vPin || (dv4.w > 0.5);
-  let p0Drv = p0Pin || (dt04.w > 0.5);
-  let p1Drv = p1Pin || (dt14.w > 0.5);
-  let p2Drv = p2Pin || (dt24.w > 0.5);
+  let vDrv = vPin || (params._pad0 == 0u && dv4.w > 0.5);
+  let p0Drv = p0Pin || (params._pad0 == 0u && dt04.w > 0.5);
+  let p1Drv = p1Pin || (params._pad0 == 0u && dt14.w > 0.5);
+  let p2Drv = p2Pin || (params._pad0 == 0u && dt24.w > 0.5);
   if (vDrv && p0Drv && p1Drv && p2Drv) { return; }
 
   let dv = dv4.xyz;
@@ -308,7 +309,7 @@ fn dat_pin_sweep_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn dat_pin_sweep_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let count = min(counters[1], params.eeCap);
+  let count = min(select(counters[1], counters[89], params._pad0 != 0u), params.eeCap);
   let pairIdx = gid.x;
   if (pairIdx >= count) { return; }
 
@@ -326,15 +327,16 @@ fn dat_pin_sweep_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
   let a1Pin = (bitcast<u32>(ca1.w) & 1u) != 0u;
   let b0Pin = (bitcast<u32>(cb0.w) & 1u) != 0u;
   let b1Pin = (bitcast<u32>(cb1.w) & 1u) != 0u;
+  if (params._pad0 != 0u && a0Pin && a1Pin && b0Pin && b1Pin) { return; }
 
   let da04 = dispBuf[a0];
   let da14 = dispBuf[a1];
   let db04 = dispBuf[b0];
   let db14 = dispBuf[b1];
-  let a0Drv = a0Pin || (da04.w > 0.5);
-  let a1Drv = a1Pin || (da14.w > 0.5);
-  let b0Drv = b0Pin || (db04.w > 0.5);
-  let b1Drv = b1Pin || (db14.w > 0.5);
+  let a0Drv = a0Pin || (params._pad0 == 0u && da04.w > 0.5);
+  let a1Drv = a1Pin || (params._pad0 == 0u && da14.w > 0.5);
+  let b0Drv = b0Pin || (params._pad0 == 0u && db04.w > 0.5);
+  let b1Drv = b1Pin || (params._pad0 == 0u && db14.w > 0.5);
   if (a0Drv && a1Drv && b0Drv && b1Drv) { return; }
 
   let da0 = da04.xyz;

@@ -116,8 +116,12 @@ fn prepare_refresh_indirect() {
     for (var b = 4u; b < 78u; b = b + 1u) {
       counters[b] = 0u;
     }
+    counters[88u] = 0u;
+    counters[89u] = 0u;
+    counters[90u] = 0u;
+    counters[91u] = 0u;
     reset_counter_drift();
-    for (var s = 0u; s < 54u; s = s + 3u) {
+    for (var s = 0u; s < 72u; s = s + 3u) {
       indirectArgs[s] = 0u;
       indirectArgs[s + 1u] = 1u;
       indirectArgs[s + 2u] = 1u;
@@ -150,6 +154,10 @@ fn prepare_refresh_indirect() {
     reset_refresh_drift();
     counters[0u] = 0u;
     counters[1u] = 0u;
+    counters[88u] = 0u;
+    counters[89u] = 0u;
+    counters[90u] = 0u;
+    counters[91u] = 0u;
     for (var b = 4u; b < 36u; b = b + 1u) {
       counters[b] = 0u;
     }
@@ -172,6 +180,8 @@ fn prepare_refresh_indirect() {
     indirectArgs[45u] = 0u;
     indirectArgs[48u] = 0u;
     indirectArgs[57u] = 0u;
+    indirectArgs[66u] = 0u;
+    indirectArgs[69u] = 0u;
 
     let anyPairs = (counters[0u] > 0u) || (counters[1u] > 0u);
     let needFinalize = anyPairs && (refreshFlag[11u] != 0u);
@@ -211,7 +221,17 @@ fn finalize_pair_indirect() {
   indirectArgs[57u] = select(0u, boundWg, anyPairs && didRefresh);
   indirectArgs[58u] = 1u;
   indirectArgs[59u] = 1u;
+  let pinVtN = min(counters[88u], params.vtCap);
+  let pinEeN = min(counters[89u], params.eeCap);
+  let pinVtWg = select(0u, (pinVtN + 63u) / 64u, pinVtN > 0u);
+  let pinEeWg = select(0u, (pinEeN + 63u) / 64u, pinEeN > 0u);
+  indirectArgs[60u] = pinVtWg; indirectArgs[61u] = 1u; indirectArgs[62u] = 1u;
+  indirectArgs[63u] = pinEeWg; indirectArgs[64u] = 1u; indirectArgs[65u] = 1u;
+  indirectArgs[66u] = select(0u, pinVtWg, didRefresh); indirectArgs[67u] = 1u; indirectArgs[68u] = 1u;
+  indirectArgs[69u] = select(0u, pinEeWg, didRefresh); indirectArgs[70u] = 1u; indirectArgs[71u] = 1u;
   if (didRefresh) {
+    counters[90u] = 0u;
+    counters[91u] = 0u;
     // Exclusive prefix sum over 16 VT buckets -> write cursors to [4..19] and inclusive ends to [36..51]
     var vtAcc = 0u;
     for (var b = 0u; b < 16u; b = b + 1u) {

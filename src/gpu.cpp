@@ -169,7 +169,7 @@ struct Compute {
     refresh[4] = refresh[5] = refresh[6] = ~0u;
     refresh[10] = bits(1);
     b["finalizeGateArgs"] = b["ctrlIndirectArgs"] = {0, 1, 1, 0};
-    b["indirectArgs"].resize(64);
+    b["indirectArgs"].resize(72);
     for (auto &[key, v] : b) {
       auto mode = BufferUsage::Storage;
       if (key.ends_with("Args"))
@@ -232,6 +232,8 @@ struct Compute {
     allocate("eePairsRaw", ee * 8);
     allocate("vtPairs", vt * 8);
     allocate("eePairs", ee * 8);
+    allocate("pinVtPairs", vt * 8);
+    allocate("pinEePairs", ee * 8);
     allocate("fractionsU32", n * 4);
     allocate("analyticColliders", std::max<size_t>(16, s.primitives.size()) * 112);
     allocate("datBounds", s.cachedBounds ? (n + f + e) * 32 : 32);
@@ -315,8 +317,9 @@ struct Compute {
     U i = 0;
     for (auto name : {"uDatCommitInit", "uDatCommitIter", "uDatCommitRetry"})
       uniform(name, {n, bits(limit), bits(limit * (1 - 1e-6)), i++});
-    uniform("uDatPinSweepRetry", {gamma, vt, ee, n, bits(.75 * limit), bits(limit), 0, 0});
-    uniform("uDatPinSweepFinal", {gamma, vt, ee, n, 0, bits(limit), 0, 0});
+    const U pinOnly = U(s.primitives.empty() && !surface);
+    uniform("uDatPinSweepRetry", {gamma, vt, ee, n, bits(.75 * limit), bits(limit), pinOnly, 0});
+    uniform("uDatPinSweepFinal", {gamma, vt, ee, n, 0, bits(limit), pinOnly, 0});
     uniform("uIndirectForce", {n, f, e, vt, ee, 1, cells, 0, 0, query, cutoff, 0});
     uniform("uIndirectCond", {n, f, e, vt, ee, 0, cells, 0, 0, query, cutoff, 0});
     uniform("uBroadphase",
@@ -387,9 +390,19 @@ struct Compute {
       }
       return;
     }
-    bind("", k.resources);
+    auto baseKeys = k.resources;
+    if ((k.name == "dat_pin_sweep_vt" || k.name == "dat_pin_sweep_ee") && s.primitives.empty() &&
+        !surface) {
+      for (auto &key : baseKeys) {
+        if (key == "vtPairs")
+          key = "pinVtPairs";
+        else if (key == "eePairs")
+          key = "pinEePairs";
+      }
+    }
+    bind("", baseKeys);
     auto variant = [&](string suffix, string key) {
-      auto v = k.resources;
+      auto v = baseKeys;
       v[0] = key;
       bind(suffix, v);
     };
@@ -462,8 +475,11 @@ struct Compute {
     }
     if (sweep) {
       string mode = last ? "final" : "";
-      indirect("dat_pin_sweep_vt", retry ? 96 : 0, mode);
-      indirect("dat_pin_sweep_ee", retry ? 108 : 12, mode);
+      const bool pinOnly = s.primitives.empty() && !surface;
+      const U vtOff = pinOnly ? (retry ? 264u : 240u) : (retry ? 96u : 0u);
+      const U eeOff = pinOnly ? (retry ? 276u : 252u) : (retry ? 108u : 12u);
+      indirect("dat_pin_sweep_vt", vtOff, mode);
+      indirect("dat_pin_sweep_ee", eeOff, mode);
       if (retry)
         indirect("dat_pin_sweep_apply", 48, mode);
       else

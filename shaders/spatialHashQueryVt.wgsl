@@ -87,6 +87,7 @@ fn is_filtered_range(loIn: u32, hiIn: u32, f: u32) -> bool {
 }
 
 var<workgroup> smBuckets: array<atomic<u32>, 16>;
+var<workgroup> smPinCount: atomic<u32>;
 
 // Squared BUCKET_FRACS matching [0.00, 0.10, 0.15, 0.20, 0.25, 0.30, 0.36, 0.42, 0.48, 0.54, 0.60, 0.66, 0.72, 0.78, 0.85, 0.92]
 var<private> BUCKET_FRACS: array<f32, 16> = array<f32, 16>(
@@ -120,6 +121,7 @@ fn test_vt_face(
   allowSelf: bool,
   vBody: u32,
   vInactive: bool,
+  vPin: bool,
   vFilter: u32,
   fFilter: u32,
   filtLo: u32,
@@ -139,17 +141,21 @@ fn test_vt_face(
   let fFlags = bitcast<u32>(va.w);
   if ((fFlags & 0x20000000u) != 0u) { return; }
   if (vInactive && (fFlags & 0x8000u) != 0u) { return; }
+  let vb = candPin[tri.y];
+  let vc = candPin[tri.z];
   let a = va.xyz;
-  let b = candPin[tri.y].xyz;
-  let c = candPin[tri.z].xyz;
+  let b = vb.xyz;
+  let c = vc.xyz;
   let d2 = point_triangle_dist_sq(p, a, b, c, rSq);
   if (!(d2 < rSq)) { return; }
 
+  let hasPin = vPin || (((fFlags | bitcast<u32>(vb.w) | bitcast<u32>(vc.w)) & 1u) != 0u);
   let slot = atomicAdd(&counters[0], 1u);
   if (slot < params.vtCap) {
     let bucket = dist_bucket(d2, params.queryRadius);
-    vtPairs[slot] = vec2<u32>(v, (f & 0x0fffffffu) | (bucket << 28u));
+    vtPairs[slot] = vec2<u32>(v | select(0u, 0x80000000u, hasPin), (f & 0x0fffffffu) | (bucket << 28u));
     atomicAdd(&smBuckets[bucket], 1u);
+    if (hasPin) { atomicAdd(&smPinCount, 1u); }
   } else {
     atomicAdd(&counters[2], 1u);
   }
@@ -168,6 +174,7 @@ fn run_query_vt(v: u32, part: u32) {
   if ((flags & 0x80000000u) == 0u || (flags & 0x20000000u) != 0u) { return; }
   let allowSelf = (flags & 0x40000000u) != 0u;
   let vInactive = (flags & 0x8000u) != 0u;
+  let vPin = (flags & 1u) != 0u;
   let vBody = (flags >> 16u) & 0x0fffu;
 
   let bodyMetaBase = (params.hashCells + 3u) * 2u;
@@ -212,7 +219,7 @@ fn run_query_vt(v: u32, part: u32) {
           if (any(w0.xyz > hi0Exp) | any(w1.xyz < lo0Exp)) { continue; }
           let fLo = vec3<i32>(floor(w0.xyz * invFine));
           if (any(vec3<i32>(gx, gy, gz) != max(qLo, fLo))) { continue; }
-          test_vt_face(v, p, bitcast<u32>(w0.w), rSq, allowSelf, vBody, vInactive, vFilter, bitcast<u32>(w1.w), filtLo, filtHi);
+          test_vt_face(v, p, bitcast<u32>(w0.w), rSq, allowSelf, vBody, vInactive, vPin, vFilter, bitcast<u32>(w1.w), filtLo, filtHi);
         }
       }
     }
@@ -244,7 +251,7 @@ fn run_query_vt(v: u32, part: u32) {
             if (any(w0.xyz > hi0Exp) | any(w1.xyz < lo0Exp)) { continue; }
             let fLo = vec3<i32>(floor(w0.xyz * invCoarse));
             if (any(vec3<i32>(gx, gy, gz) != max(qLoC, fLo))) { continue; }
-            test_vt_face(v, p, bitcast<u32>(w0.w), rSq, allowSelf, vBody, vInactive, vFilter, bitcast<u32>(w1.w), filtLo, filtHi);
+            test_vt_face(v, p, bitcast<u32>(w0.w), rSq, allowSelf, vBody, vInactive, vPin, vFilter, bitcast<u32>(w1.w), filtLo, filtHi);
           }
         }
       }
@@ -259,7 +266,7 @@ fn run_query_vt(v: u32, part: u32) {
     let w0 = hashOrder[row * 2u];
     let w1 = hashOrder[row * 2u + 1u];
     if (any(w0.xyz > hi0Exp) | any(w1.xyz < lo0Exp)) { continue; }
-    test_vt_face(v, p, bitcast<u32>(w0.w), rSq, allowSelf, vBody, vInactive, vFilter, bitcast<u32>(w1.w), filtLo, filtHi);
+    test_vt_face(v, p, bitcast<u32>(w0.w), rSq, allowSelf, vBody, vInactive, vPin, vFilter, bitcast<u32>(w1.w), filtLo, filtHi);
   }
 }
 
@@ -272,6 +279,9 @@ fn query_vt(
   if (lane < 16u) {
     atomicStore(&smBuckets[lane], 0u);
   }
+  if (lane == 0u) {
+    atomicStore(&smPinCount, 0u);
+  }
   workgroupBarrier();
 
   run_query_vt(gid.x / QUERY_LANES, gid.x % QUERY_LANES);
@@ -281,6 +291,12 @@ fn query_vt(
     let c = atomicLoad(&smBuckets[lane]);
     if (c > 0u) {
       atomicAdd(&counters[4u + lane], c);
+    }
+  }
+  if (lane == 0u) {
+    let pc = atomicLoad(&smPinCount);
+    if (pc > 0u) {
+      atomicAdd(&counters[88u], pc);
     }
   }
 }

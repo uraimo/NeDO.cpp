@@ -9,6 +9,7 @@ fn is_2x2x2(cLo: vec3<i32>, cHi: vec3<i32>) -> bool {
 }
 
 var<workgroup> smBuckets: array<atomic<u32>, 16>;
+var<workgroup> smPinCount: atomic<u32>;
 
 var<private> BUCKET_FRACS: array<f32, 16> = array<f32, 16>(
   0.00, 0.10, 0.15, 0.20, 0.25, 0.30, 0.36, 0.42,
@@ -140,6 +141,7 @@ fn test_ee_pair(
   allowSelf: bool,
   e0Body: u32,
   e0Inactive: bool,
+  e0Pin: bool,
   e0Filter: u32,
   e1Filter: u32,
   filtLo: u32,
@@ -160,18 +162,21 @@ fn test_ee_pair(
     if (!filters_match(e0Filter, e1Filter)) { return; }
   }
 
+  let vv = candPin[eb.y];
   let u = vu.xyz;
-  let v = candPin[eb.y].xyz;
+  let v = vv.xyz;
   let d2 = segment_dist_sq(p, q, u, v, params.edgeEps, rSq);
   if (!(d2 < rSq)) { return; }
 
+  let hasPin = e0Pin || (((flags1 | bitcast<u32>(vv.w)) & 1u) != 0u);
   let slot = atomicAdd(&counters[1], 1u);
   if (slot < params.eeCap) {
     let bucket = dist_bucket(d2, params.queryRadius);
     let eLo = min(e0, e1);
     let eHi = max(e0, e1);
-    eePairs[slot] = vec2<u32>(eLo, (eHi & 0x0fffffffu) | (bucket << 28u));
+    eePairs[slot] = vec2<u32>(eLo | select(0u, 0x80000000u, hasPin), (eHi & 0x0fffffffu) | (bucket << 28u));
     atomicAdd(&smBuckets[bucket], 1u);
+    if (hasPin) { atomicAdd(&smPinCount, 1u); }
   } else {
     atomicAdd(&counters[3], 1u);
   }
@@ -200,10 +205,12 @@ fn run_query_ee(e0: u32, part: u32) {
   let e0Filter = hashOffsets[bodyMetaBase + e0Body * 2u + 0u];
 
   let p = pVec.xyz;
-  let q = candPin[ea.y].xyz;
+  let qVec = candPin[ea.y];
+  let q = qVec.xyz;
   if (!is_finite_vec3(p) || !is_finite_vec3(q)) { return; }
   let allowSelf = (flags0 & 0x40000000u) != 0u;
   let e0Inactive = (flags0 & 0x8000u) != 0u;
+  let e0Pin = ((flags0 | bitcast<u32>(qVec.w)) & 1u) != 0u;
 
   let lo0 = min(p, q);
   let hi0 = max(p, q);
@@ -260,7 +267,7 @@ fn run_query_ee(e0: u32, part: u32) {
             if ((e1 <= e0) | any(w0.xyz > hi0Exp) | any(w1.xyz < lo0Exp)) { continue; }
             let fLo = vec3<i32>(floor(w0.xyz * invFine));
             if (any(vec3<i32>(gx, gy, gz) != max(qLo, fLo))) { continue; }
-            test_ee_pair(e0, ea, p, q, e1, rSq, allowSelf, e0Body, e0Inactive, e0Filter, bitcast<u32>(w1.w), filtLo, filtHi);
+            test_ee_pair(e0, ea, p, q, e1, rSq, allowSelf, e0Body, e0Inactive, e0Pin, e0Filter, bitcast<u32>(w1.w), filtLo, filtHi);
           }
         }
       }
@@ -295,7 +302,7 @@ fn run_query_ee(e0: u32, part: u32) {
             if ((sameTier && e1 <= e0) | any(w0.xyz > hi0Exp) | any(w1.xyz < lo0Exp)) { continue; }
             let fLo = vec3<i32>(floor(w0.xyz * invCoarse));
             if (any(vec3<i32>(gx, gy, gz) != max(qLoC, fLo))) { continue; }
-            test_ee_pair(e0, ea, p, q, e1, rSq, allowSelf, e0Body, e0Inactive, e0Filter, bitcast<u32>(w1.w), filtLo, filtHi);
+            test_ee_pair(e0, ea, p, q, e1, rSq, allowSelf, e0Body, e0Inactive, e0Pin, e0Filter, bitcast<u32>(w1.w), filtLo, filtHi);
           }
         }
       }
@@ -309,7 +316,7 @@ fn run_query_ee(e0: u32, part: u32) {
     let e1 = bitcast<u32>(w0.w);
     let w1 = hashOrder[row * 2u + 1u];
     if ((sameOv && e1 <= e0) | any(w0.xyz > hi0Exp) | any(w1.xyz < lo0Exp)) { continue; }
-    test_ee_pair(e0, ea, p, q, e1, rSq, allowSelf, e0Body, e0Inactive, e0Filter, bitcast<u32>(w1.w), filtLo, filtHi);
+    test_ee_pair(e0, ea, p, q, e1, rSq, allowSelf, e0Body, e0Inactive, e0Pin, e0Filter, bitcast<u32>(w1.w), filtLo, filtHi);
   }
 }
 
@@ -322,6 +329,9 @@ fn query_ee(
   if (lane < 16u) {
     atomicStore(&smBuckets[lane], 0u);
   }
+  if (lane == 0u) {
+    atomicStore(&smPinCount, 0u);
+  }
   workgroupBarrier();
 
   run_query_ee(gid.x / QUERY_LANES, gid.x % QUERY_LANES);
@@ -331,6 +341,12 @@ fn query_ee(
     let c = atomicLoad(&smBuckets[lane]);
     if (c > 0u) {
       atomicAdd(&counters[20u + lane], c);
+    }
+  }
+  if (lane == 0u) {
+    let pc = atomicLoad(&smPinCount);
+    if (pc > 0u) {
+      atomicAdd(&counters[89u], pc);
     }
   }
 }
