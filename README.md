@@ -1,9 +1,8 @@
 # NeDO.cpp
 
-**High performance baking of cloth motion from the terminal with C++20 and Dawn.** Simulate a garment, inspect contact and strain, and export an animation for the original NeDO renderers or Blender. 
+**High-performance native cloth simulation from the terminal with C++20 and Dawn.** Built to make [NeDO](https://github.com/zhojyu/nedo) fast and practical without CUDA, Python, or a browser — running natively on macOS (Metal) and Linux (Vulkan), while keeping deterministic mode byte-identical across optimizations.
 
-Supports both MacOS(Metal) and Linux(Vulkan), if the requirement for CUDA of the original repo is a problem for you, this will help you with that. Currently [3.49× faster](#performance-on-the-p85-walk) than Web Sim, couldn't test the original NeDO.
-
+On the 282-frame P85 walk (Apple M1 Pro, Metal, FP16 deterministic), `NeDO.cpp` completes the full bake in **`41.59 s` wall** — **[5.23× faster](#performance-on-the-p85-walk)** than NeDO Web Sim 0.7.0 (`217.55 s`, saving `175.96 s`) and **`1.43×` faster** than `NeDO.cpp 0.7.1` (`59.27 s`) with **`0.0 mm` position drift** (identical `web-dat.f32` SHA-256).
 
 ![Three frames of the simulated swatch swinging down from two fixed corners](swatch.svg)
 
@@ -11,11 +10,11 @@ Supports both MacOS(Metal) and Linux(Vulkan), if the requirement for CUDA of the
 
 [Neural Deformable Optimizer (NeDO)](https://github.com/zhojyu/nedo) uses a learned optimizer in a physics simulation. The mesh, material, gravity and contacts determine the forces. A small neural network helps update the vertex positions over successive solver iterations. Changing the checkpoint can change how a fold settles, even with identical inputs.
 
-This independent port uses GPU kernels adapted from [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0) but introduces substantial changes to replicate more closely the behavior of the original NeDO paper. C++ handles mesh preparation, collision geometry, GPU dispatch and file I/O. Dawn runs the WGSL compute shaders via Metal or Vulkan. Both models and the shaders are embedded in one native executable. Running it requires no browser, JavaScript, WebAssembly, Python, CUDA or separate model download.
+The primary goal of this native port is **maximum simulation throughput without sacrificing accuracy or portability**. Starting from GPU kernels adapted from [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0), `NeDO.cpp` moves mesh preparation, collision geometry, GPU dispatch and file I/O into C++20 and optimizes the WGSL compute pipeline for Dawn (Metal / Vulkan) — including hardware subgroup-matrix FP16 GNN execution, fused subgroup gradient reduction, temporal-coherence BVH queries, contact early-outs, and pin-pair compaction, with automatic fallbacks on GPUs without optional Dawn extensions. Both checkpoints and all shaders are embedded into a single standalone executable.
 
 ## Running a job
 
-Version **0.7.1** speeds up GPU computation and frame readback. Existing scene files and commands work unchanged. Solver settings are optional in JSON and retain the 0.7.0 defaults. Use the same input, executable, adapter, precision and checkpoint when testing repeatability.
+Version **0.7.1** and the current GPU optimization pass substantially accelerate simulation while keeping existing scene files, commands, defaults, and deterministic outputs unchanged. Use the same input, executable, adapter, precision and checkpoint when testing repeatability.
 
 | Goal | Command or input |
 | --- | --- |
@@ -41,7 +40,7 @@ After the [build](#build), this complete job exercises a yielding body, an attac
 
 **Automation.** Check the exit code before reading files. Success is 0. A failed analysis or comparison limit returns 3 and still writes JSON. Other nonzero codes indicate errors. GPU progress goes to stderr. Keep the input with the bake. For provenance read `version`, `adapter`, `checkpoint`, `sha` (weight digest), `precision`, `deterministic`, `seconds` and `parameters` from `web-dat.json`. The parameters report summarizes the resolved simulation settings. It omits geometry and individual constraint and motion tracks.
 
-[Input and parameter reference](#input-and-parameter-reference) · [Performance](#performance-on-the-p85-walk) · [Check cloth quality](#check-cloth-quality) · [Compare animations](#compare-animations) · [Export](#export-animation) · [Troubleshooting](#scope-and-troubleshooting)
+[Input and parameter reference](#input-and-parameter-reference) · [Performance](#performance-on-the-p85-walk) · [Verification](VERIFICATION.md) · [Check cloth quality](#check-cloth-quality) · [Compare animations](#compare-animations) · [Export](#export-animation) · [Troubleshooting](#scope-and-troubleshooting)
 
 ## Build
 
@@ -135,16 +134,32 @@ Rounding can move a fold relative to a previous bake. Repeatability alone says l
 
 ## Performance on the P85 walk
 
-| Implementation | Total time for 282 frames |
-| --- | ---: |
-| **NeDO.cpp 0.7.1** · deterministic Release | **62.31 s** |
-| [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0) · Node.js | 217.55 s |
+| Implementation | Total wall time (282 frames) | Simulation loop (`seconds`) | Speedup vs Web Sim | Speedup vs `0.7.1` |
+| --- | ---: | ---: | ---: | ---: |
+| **NeDO.cpp (current)** · deterministic Release | **41.59 s** | **41.21 s** | **5.23×** | **1.43×** |
+| NeDO.cpp 0.7.1 (`main`) · deterministic Release | 59.27 s | 58.91 s | 3.67× | 1.00× |
+| [NeDO Web Sim 0.7.0](https://www.npmjs.com/package/nedo-web-sim/v/0.7.0) · Node.js | 217.55 s | 216.66 s | 1.00× | — |
 
-NeDO.cpp finished the walk **3.49× as fast** as Web Sim, saving 155.24 seconds. Each time covers one complete command from launch to exit, including input loading, GPU setup, simulation, readback and output writes.
+`NeDO.cpp` finishes the 282-frame walk **5.23× as fast** as Web Sim (saving **175.96 seconds**) and **1.43× as fast** as `0.7.1` (saving **17.68 seconds**, **6.82 frame intervals/s**), while reproducing the `0.7.0` / `0.7.1` reference positions **byte for byte** (`0.0 mm` max difference across all 3,173,333 vertex-frame samples, SHA-256 `8cdd41d23c9e1e0e418ace8967e875cb4f26f6eb46aee2d74755beee6b9c1fb1`).
 
-Both runs used the same private P85 packet and December 5 FP16 weights on an Apple M1 Pro with Metal (macOS 15.8.4). The walk has 13,614 simulated vertices across four visible layers and two interlinings. Each of the 281 frame intervals uses nine substeps of eight solver iterations. Web Sim ran offline with Node.js 26.15.1 and Dawn via `webgpu@0.6.2`.
+All native timings above are the mean of a symmetric interleaved `ABBA` run (`main`: `59.26 s` / `59.27 s` wall; current: `41.70 s` / `41.47 s` wall) on the same private P85 packet and December 5 FP16 weights on an Apple M1 Pro with Metal (macOS 15.8.4, AC power, Low Power Mode off). The walk has 13,614 simulated vertices across four visible layers and two interlinings, with nine substeps of eight solver iterations per frame interval. Web Sim ran offline on the same machine with Node.js 26.15.1 and Dawn via `webgpu@0.6.2`.
 
-The native build (`8f53006`, the code shipped in 0.7.1) reproduced the 0.7.0 reference positions byte for byte. Web Sim handles friction against moving surfaces differently, so its motion can diverge.
+### What drives the speedup
+
+- **Subgroup-matrix FP16 GNN** ([nnFastF16.wgsl](shaders/nnFastF16.wgsl)): Uses Dawn's `chromium_experimental_subgroup_matrix` (`8×8×8` FP16 hardware matrix units, lowered to `simdgroup_half8x8` on Apple Silicon) with a 2-stage zero-intermediate-DRAM layout keeping normalized activations in workgroup memory (`≤ 16 KiB`) and FP32 residuals in registers. Automatically falls back to `nnEncodeF16`/`nnUpdateF16` when unsupported.
+- **Fused deterministic gather + peak reduction** ([vertexGatherReduce.wgsl](shaders/vertexGatherReduce.wgsl)): Merges `gather_corner_grad_pair` and `nn_reduce_peak` using WebGPU `subgroups` and packed CSR indices (10 storage buffers, with automatic 2-pass fallback on 8-buffer GPUs).
+- **Collision & broadphase optimizations**: Temporal-coherence `prevTri` seeding and AABB/parity early-outs in [bvhTrimesh.wgsl](shaders/bvhTrimesh.wgsl), plane-slab/skew-line and unused-animated-body early-outs in [energyContactVt.wgsl](shaders/energyContactVt.wgsl) / [energyContactEe.wgsl](shaders/energyContactEe.wgsl), 4-lane parallel spatial-hash queries, and pin-pair compaction for DAT pin sweeps.
+- **Unclamped shader indexing**: Dawn's `disable_robustness` toggle avoids per-element bounds clamping in inner GNN/BVH/hash loops where shaders already enforce explicit bounds.
+
+On other modes of the same 282-frame P85 walk (all verified byte-identical against `0.7.1`):
+
+| Mode | `0.7.1` (`seconds`) | Current (`seconds`) | Speedup | Exact vs `0.7.1` |
+| --- | ---: | ---: | ---: | --- |
+| Checkpoint `05`, FP16, `direct` | 59.02 s | **41.47 s** | **1.42×** | `0.0000 mm` |
+| Checkpoint `08`, FP16, `direct` | 59.37 s | **41.28 s** | **1.44×** | `0.0000 mm` |
+| Checkpoint `05`, FP16, `cached` | 59.43 s | **42.19 s** | **1.41×** | `0.0000 mm` |
+| Checkpoint `05`, `--fp32`, `direct` | 83.45 s | **74.40 s** | **1.12×** | `0.0000 mm` |
+| Fallback GPU path (no subgroup matrix / 8 storage buffers) | 59.02 s | **50.63 s** | **1.17×** | `0.0000 mm` |
 
 <details>
 <summary>Earlier simulation-only benchmarks</summary>
@@ -153,6 +168,7 @@ These earlier runs included GPU readback and excluded setup and file I/O. Frame 
 
 | Implementation | Run 1 | Run 2 | Run 3 | Median | Frame intervals/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| NeDO.cpp 0.7.1 · `8f53006` (earlier single run) | 61.65 s | — | — | **61.65 s** | 4.56 |
 | NeDO.cpp · `40e126b` | 65.03 s | 62.83 s | 65.40 s | **65.03 s** | 4.32 |
 | NeDO.cpp · `42e253b` | 69.61 s | 69.32 s | 70.65 s | **69.61 s** | 4.04 |
 | NeDO.cpp 0.7.0 · Release, deterministic | 79.35 s | 77.36 s | 77.31 s | **77.36 s** | 3.63 |
@@ -190,6 +206,8 @@ Each directory contains a private copy of the input, a complete `bake/` and `rep
 - Compare `run.seconds` with `baseline.run.seconds` on the same idle GPU. These are single samples. Repeat with fresh output directories for timing claims.
 - Inspect `identical`, `comparison.rmsMM`, `comparison.maxMM`, `comparison.peak`, per-layer distances and counts above 10, 50 and 100 mm. Compare `quality` with `baseline.quality` for crossings, penetration, strain and jitter. A different fold can be physically valid.
 - Add `-DEXACT=ON` to make any change in the position stream fail after saving the report. Use this for unchanged physics on the same hardware. For intentional solver changes, review the metrics and save a new baseline only after accepting the result.
+
+For the full multi-scene, fallback-path, and interleaved `ABBA` timing protocol used to validate performance optimizations, see [VERIFICATION.md](VERIFICATION.md).
 
 ## Bake your own animation
 
