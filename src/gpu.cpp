@@ -11,6 +11,7 @@ Instance instance;
 bool timedWait = false;
 bool hasSubgroups = false;
 bool hasSubgroupMatrixF16 = false;
+U maxStorageBuffers = 8;
 Device device;
 Queue queue;
 std::mutex errorMutex;
@@ -37,6 +38,7 @@ void checkGPU() {
 string probe(bool &fp32) {
   hasSubgroups = false;
   hasSubgroupMatrixF16 = false;
+  maxStorageBuffers = 8;
   const char *unsafeToggle = "allow_unsafe_apis";
   DawnTogglesDescriptor toggles;
   toggles.enabledToggleCount = 1;
@@ -72,6 +74,9 @@ string probe(bool &fp32) {
   check(bool(adapter), "No Dawn GPU adapter");
   fp32 = fp32 || !adapter.HasFeature(FeatureName::ShaderF16);
   hasSubgroups = adapter.HasFeature(FeatureName::Subgroups);
+  Limits adapterLimits;
+  adapter.GetLimits(&adapterLimits);
+  maxStorageBuffers = adapterLimits.maxStorageBuffersPerShaderStage;
   AdapterPropertiesSubgroupMatrixConfigs smConfigs;
   AdapterInfo info;
   const bool hasSmExt = adapter.HasFeature(FeatureName::ChromiumExperimentalSubgroupMatrix);
@@ -99,10 +104,15 @@ string probe(bool &fp32) {
     requiredFeatures.push_back(FeatureName::Subgroups);
   if (hasSubgroupMatrixF16)
     requiredFeatures.push_back(FeatureName::ChromiumExperimentalSubgroupMatrix);
+  Limits reqLimits;
   DeviceDescriptor desc;
   desc.nextInChain = &toggles;
   desc.requiredFeatureCount = requiredFeatures.size();
   desc.requiredFeatures = requiredFeatures.empty() ? nullptr : requiredFeatures.data();
+  if (maxStorageBuffers >= 10u) {
+    reqLimits.maxStorageBuffersPerShaderStage = 10u;
+    desc.requiredLimits = &reqLimits;
+  }
   desc.SetDeviceLostCallback(CallbackMode::AllowSpontaneous,
                              [](const Device &, DeviceLostReason r, StringView msg) {
                                if (r != DeviceLostReason::Destroyed)
@@ -148,19 +158,24 @@ struct Compute {
   U n, g, f, h, e, grid, steps = 0;
   float invDt;
   Floats pins, targets, forces;
-  bool surface, fastNn;
+  bool surface, fastNn, fusedGather;
   Words primitives;
   Words springs;
   explicit Compute(Scene &scene)
       : s(scene), n(s.verts), g(s.cloth.size()), f(s.faces), h(s.hinges), e(s.edges), grid(n / 64),
         invDt(s.steps * s.fps), pins(n * 4), targets(s.animated ? n * 4 : 0),
         surface(s.surfaceContacts()), fastNn(hasSubgroupMatrixF16 && !s.fp32),
+        fusedGather(s.deterministic && hasSubgroups && maxStorageBuffers >= 10u),
         springs((s.springs.size() + s.attachments.size()) * 20) {
     initialize();
     for (auto k : kernels) {
       if (k.module == "nnFastF16" && !fastNn)
         continue;
       if (fastNn && (k.module == "nnEncodeF16" || k.module == "nnUpdateF16"))
+        continue;
+      if (k.name == "vertex_gather_reduce" && !fusedGather)
+        continue;
+      if (fusedGather && (k.name == "gather_corner_grad_pair" || k.name == "nn_reduce_peak"))
         continue;
       if (s.fp32 && (k.module == "nnEncodeF16" || k.module == "nnUpdateF16")) {
         k.module.resize(k.module.size() - 3);
@@ -271,6 +286,26 @@ struct Compute {
     buffers["forceAccum"] = buffers.at(s.deterministic ? "fixedForces" : "gradBuf");
     allocate("faceCornerGrad", f * 48);
     allocate("hingeCornerGrad", std::max(1u, h) * 64);
+    if (fusedGather) {
+      const auto &fPtr = b.at("v2fRowPtr");
+      const auto &hPtr = b.at("v2hRowPtr");
+      const auto &fCol = b.at("v2fColIdx");
+      const auto &hCol = b.at("v2hColIdx");
+      const U hBase = U(fCol.size());
+      Words rowPtr(fPtr.size() * 2);
+      for (size_t i = 0; i < fPtr.size(); ++i) {
+        rowPtr[2 * i] = fPtr[i];
+        rowPtr[2 * i + 1] = hPtr[i] + hBase;
+      }
+      Words colIdx;
+      colIdx.reserve(fCol.size() + hCol.size());
+      colIdx.insert(colIdx.end(), fCol.begin(), fCol.end());
+      colIdx.insert(colIdx.end(), hCol.begin(), hCol.end());
+      allocate("v2fhRowPtr", rowPtr.size() * 4);
+      upload("v2fhRowPtr", rowPtr);
+      allocate("v2fhColIdx", colIdx.size() * 4);
+      upload("v2fhColIdx", colIdx);
+    }
     for (auto k : {"hinges", "hingeMat", "stitchesBuf", "tets"})
       if (!buffers.contains(k))
         allocate(k, 32);
@@ -562,16 +597,28 @@ struct Compute {
       run("trimesh_bvh_contact", grid, std::to_string(i));
     run("cloth_stretch_elements", ceilDiv(f, 64));
     run("cloth_bend_elements", ceilDiv(h, 64));
-    run("gather_corner_grad_pair", grid);
-    if (s.animated)
-      run("anim_body_laplacian", ceilDiv(e, 64));
-    run("eval_surface_attachments", ceilDiv(s.attachments.size(), 64));
-    run("eval_constraints", ceilDiv(std::max(springs.size() / 20, s.stitches.size()), 64));
-    indirect("cloth_vt_gradient", 132);
-    indirect("cloth_ee_gradient", 144);
-    if (surface)
-      run("analytic_surface_grad", ceilDiv(f, 64));
-    run("nn_reduce_peak", ceilDiv(n, 128));
+    if (fusedGather) {
+      if (s.animated)
+        run("anim_body_laplacian", ceilDiv(e, 64));
+      run("eval_surface_attachments", ceilDiv(s.attachments.size(), 64));
+      run("eval_constraints", ceilDiv(std::max(springs.size() / 20, s.stitches.size()), 64));
+      indirect("cloth_vt_gradient", 132);
+      indirect("cloth_ee_gradient", 144);
+      if (surface)
+        run("analytic_surface_grad", ceilDiv(f, 64));
+      run("vertex_gather_reduce", ceilDiv(n, 128));
+    } else {
+      run("gather_corner_grad_pair", grid);
+      if (s.animated)
+        run("anim_body_laplacian", ceilDiv(e, 64));
+      run("eval_surface_attachments", ceilDiv(s.attachments.size(), 64));
+      run("eval_constraints", ceilDiv(std::max(springs.size() / 20, s.stitches.size()), 64));
+      indirect("cloth_vt_gradient", 132);
+      indirect("cloth_ee_gradient", 144);
+      if (surface)
+        run("analytic_surface_grad", ceilDiv(f, 64));
+      run("nn_reduce_peak", ceilDiv(n, 128));
+    }
     run("nn_reduce_per_group", s.groups);
     if (fastNn) {
       run("nn_encode_fast", n / 32);
