@@ -39,10 +39,10 @@ string probe(bool &fp32) {
   hasSubgroups = false;
   hasSubgroupMatrixF16 = false;
   maxStorageBuffers = 8;
-  const char *unsafeToggle = "allow_unsafe_apis";
+  const char *enabledToggles[] = {"allow_unsafe_apis", "disable_robustness"};
   DawnTogglesDescriptor toggles;
-  toggles.enabledToggleCount = 1;
-  toggles.enabledToggles = &unsafeToggle;
+  toggles.enabledToggleCount = 2;
+  toggles.enabledToggles = enabledToggles;
   InstanceFeatureName waitFeature = InstanceFeatureName::TimedWaitAny;
   timedWait = HasInstanceFeature(waitFeature);
   InstanceDescriptor optionsForInstance;
